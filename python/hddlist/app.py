@@ -1,4 +1,12 @@
-"""Interfata Tkinter pentru HddList — tema dark moderna, fara dependente externe.
+"""Interfata Tkinter pentru HddList — tema light, layout ca versiunea C# ( imbunatatit ).
+
+Design (identic cu aplicatia C# originala, rafinat):
+- stanga: butoane „Detecteaza" / „Actualizeaza structura", carduri pentru
+  discurile cunoscute (titlu, model, liber/total, bara verde, stare);
+- dreapta: titlu disc + model, randuri de detalii, bara „Ocupat" cu procent,
+  sumar Total/Liber/Ocupat, sectiunea „Structura fisiere" (arbore lazy,
+  pagini de 500) si „Istoricul conectarilor";
+- bara de stare jos.
 
 Arhitectura:
 - threaduri de lucru (detectie, scanare) comunica cu UI-ul printr-o coada de
@@ -31,22 +39,22 @@ from .scanner import lower_thread_priority
 PAGE_SIZE = 500
 
 # ---------------------------------------------------------------------------
-# Paleta (light, contrast AA, accent albastru)
+# Paleta (extrasa din captura versiunii C#: alb pe gri deschis, verde #06B025)
 # ---------------------------------------------------------------------------
-BG = "#f4f5f7"
-PANEL = "#ffffff"
-PANEL_2 = "#eceef2"
-BORDER = "#d8dbe1"
-TEXT = "#1b1d22"
-MUTED = "#5b6470"
-ACCENT = "#2563eb"
-ACCENT_HOVER = "#1d4ed8"
-GREEN = "#059669"
-RED = "#dc2626"
+BG = "#F3F3F3"          # fundal fereastra (gri deschis)
+CARD = "#FFFFFF"        # carduri si panouri
+BORDER = "#D0D0D0"      # borduri
+TRACK = "#E6E6E6"       # pista barelor de progres
+TEXT = "#1A1A1A"
+MUTED = "#6E6E6E"
+ACCENT = "#2563EB"      # albastru butoane / selectie
+ACCENT_SOFT = "#EAF1FE" # selectie rânduri
+GREEN = "#06B025"       # verde bare de progres (ca in C#)
+GREEN_SOFT = "#0C9B2F"
 FONT = "Segoe UI"
 FONT_UI = (FONT, 10)
 FONT_SMALL = (FONT, 9)
-FONT_TITLE = (FONT, 16, "bold")
+FONT_TITLE = (FONT, 18, "bold")
 FONT_SUBTITLE = (FONT, 10)
 FONT_SECTION = (FONT, 11, "bold")
 
@@ -59,9 +67,9 @@ def format_bytes(value: Optional[int]) -> str:
         if size < 1024 or unit == "PB":
             if unit == "B":
                 return f"{int(size)} {unit}"
-            return f"{size:.1f} {unit}"
+            return f"{size:.2f} {unit}"
         size /= 1024
-    return f"{size:.1f} PB"
+    return f"{size:.2f} PB"
 
 
 def format_dt(value: Optional[datetime]) -> str:
@@ -75,9 +83,7 @@ def _rel_time(value: Optional[datetime]) -> str:
     if value is None:
         return "—"
     delta = datetime.now(timezone.utc) - value
-    seconds = int(delta.total_seconds())
-    if seconds < 0:
-        seconds = 0
+    seconds = max(0, int(delta.total_seconds()))
     if seconds < 60:
         return "chiar acum"
     if seconds < 3600:
@@ -90,10 +96,10 @@ def _rel_time(value: Optional[datetime]) -> str:
 class HddListApp(tk.Tk):
     def __init__(self, database_path: Optional[str] = None):
         super().__init__()
-        self.title("HddList — inventar diskuri USB")
+        self.title("hddList — diskuri USB")
         self.configure(bg=BG)
-        self.geometry("1200x740")
-        self.minsize(940, 600)
+        self.geometry("1240x780")
+        self.minsize(1000, 640)
 
         self._db_path = database_path or default_database_path()
         self.repository = SqliteDriveRepository(self._db_path)
@@ -110,6 +116,7 @@ class HddListApp(tk.Tk):
         self._loaded_tree_drive: Optional[str] = None
         self._node_keys: dict[str, int] = {}
         self._more_offsets: dict[str, tuple] = {}
+        self._cards: dict[str, tk.Frame] = {}
 
         self._build_style()
         self._build_ui()
@@ -134,244 +141,247 @@ class HddListApp(tk.Tk):
 
         style.configure(".", background=BG, foreground=TEXT, font=FONT_UI)
         style.configure("TFrame", background=BG)
-        style.configure("Panel.TFrame", background=PANEL)
-        style.configure("Card.TFrame", background=PANEL, relief="flat")
 
         style.configure(
             "Accent.TButton", background=ACCENT, foreground="#ffffff",
-            borderwidth=0, focusthickness=0, padding=(14, 7), font=FONT_UI
+            borderwidth=0, focusthickness=0, padding=(10, 7), font=FONT_UI
         )
         style.map(
             "Accent.TButton",
-            background=[("active", ACCENT_HOVER), ("disabled", "#c3c9d4")],
-            foreground=[("disabled", "#868e9a")],
+            background=[("active", "#1D4ED8"), ("disabled", "#C3C9D4")],
+            foreground=[("disabled", "#ffffff")],
         )
         style.configure(
-            "Ghost.TButton", background=PANEL_2, foreground=TEXT,
-            borderwidth=0, focusthickness=0, padding=(12, 7), font=FONT_UI
+            "Ghost.TButton", background=CARD, foreground=TEXT,
+            borderwidth=1, focusthickness=0, padding=(10, 7), font=FONT_UI
         )
         style.map(
             "Ghost.TButton",
-            background=[("active", "#e0e3e9"), ("disabled", "#f1f2f4")],
-            foreground=[("disabled", "#a2a9b3")],
+            background=[("active", "#F6F8FD"), ("disabled", "#F1F2F4")],
+            foreground=[("disabled", "#A2A9B3")],
         )
 
         style.configure(
-            "Treeview", background=PANEL, fieldbackground=PANEL,
-            foreground=TEXT, borderwidth=0, rowheight=34, font=FONT_UI
+            "Treeview", background=CARD, fieldbackground=CARD,
+            foreground=TEXT, borderwidth=0, rowheight=30, font=FONT_UI
         )
         style.map(
             "Treeview",
-            background=[("selected", "#d5e2fa")],
+            background=[("selected", ACCENT_SOFT)],
             foreground=[("selected", TEXT)],
         )
         style.configure(
-            "Treeview.Heading", background=PANEL_2, foreground=MUTED,
-            borderwidth=0, padding=(8, 7), font=(FONT, 9, "bold")
+            "Treeview.Heading", background=BG, foreground=MUTED,
+            borderwidth=0, padding=(8, 6), font=(FONT, 9, "bold")
         )
         style.map(
             "Treeview.Heading",
-            background=[("active", "#e4e7ec")],
+            background=[("active", "#E4E7EC")],
             foreground=[("active", TEXT)],
         )
-        style.configure("TNotebook", background=BG, borderwidth=0, tabmargins=(0, 4, 0, 0))
         style.configure(
-            "TNotebook.Tab", background=BG, foreground=MUTED, padding=(18, 9),
-            borderwidth=0, font=FONT_UI
-        )
-        style.map(
-            "TNotebook.Tab",
-            background=[("selected", PANEL), ("active", "#edeef1")],
-            foreground=[("selected", TEXT), ("active", TEXT)],
-        )
-        style.configure(
-            "Vertical.TScrollbar", background="#c9cdd5", troughcolor=BG,
-            borderwidth=0, arrowsize=12
-        )
-        style.configure(
-            "Horizontal.TScrollbar", background="#c9cdd5", troughcolor=BG,
-            borderwidth=0, arrowsize=12
-        )
-        style.configure(
-            "Thin.Vertical.TScrollbar", background="#c9cdd5", troughcolor=BG,
+            "Thin.Vertical.TScrollbar", background="#C9CDD5", troughcolor=CARD,
             borderwidth=0, arrowsize=11, gripcount=0
-        )
-        style.configure(
-            "Accent.Horizontal.TProgressbar", background=ACCENT,
-            troughcolor=PANEL_2, borderwidth=0, thickness=10
         )
 
     # ------------------------------------------------------------------
     # Construcție UI
     # ------------------------------------------------------------------
     def _build_ui(self) -> None:
-        # --- bara de sus -------------------------------------------------
-        header = ttk.Frame(self, style="TFrame", padding=(20, 16, 20, 12))
-        header.pack(fill="x")
-        title_box = ttk.Frame(header, style="TFrame")
-        title_box.pack(side="left")
-        tk.Label(
-            title_box, text="HddList", font=FONT_TITLE, bg=BG, fg=TEXT
-        ).pack(anchor="w")
-        tk.Label(
-            title_box,
-            text="Inventar al diskurilor USB — volum, capacitate, istoric și structură",
-            font=FONT_SUBTITLE, bg=BG, fg=MUTED,
-        ).pack(anchor="w")
+        body = ttk.Frame(self, style="TFrame", padding=(16, 12, 16, 8))
+        body.pack(fill="both", expand=True)
+        body.columnconfigure(0, weight=0)
+        body.columnconfigure(1, weight=1)
+        body.rowconfigure(0, weight=1)
 
-        self.refresh_button = ttk.Button(
-            header, text="Reîmprospătează", style="Ghost.TButton",
+        self._build_sidebar(body)
+        self._build_main_pane(body)
+        self._build_status_bar()
+
+    # --- bara stângă ------------------------------------------------------
+
+    def _build_sidebar(self, parent) -> None:
+        sidebar = tk.Frame(parent, bg=BG)
+        sidebar.grid(row=0, column=0, sticky="nsw", padx=(0, 16))
+
+        buttons = tk.Frame(sidebar, bg=BG)
+        buttons.pack(fill="x")
+        self.detect_button = ttk.Button(
+            buttons, text="Detectează", style="Accent.TButton",
             command=self.refresh_drives,
         )
-        self.refresh_button.pack(side="right")
+        self.detect_button.pack(side="left", fill="x", expand=True, padx=(0, 6))
         self.scan_button = ttk.Button(
-            header, text="Scanează structura", style="Accent.TButton",
+            buttons, text="Actualizează structura", style="Ghost.TButton",
             command=self.scan_selected, state="disabled",
         )
-        self.scan_button.pack(side="right", padx=(0, 8))
+        self.scan_button.pack(side="left", fill="x", expand=True)
 
-        # --- corp principal ----------------------------------------------
-        body = ttk.Frame(self, style="TFrame", padding=(20, 0, 20, 0))
-        body.pack(fill="both", expand=True)
-
-        # lista de diskuri (stânga)
-        left = ttk.Frame(body, style="TFrame")
-        left.pack(side="left", fill="y", padx=(0, 14))
         tk.Label(
-            left, text="Diskuri", font=FONT_SECTION, bg=BG, fg=MUTED
-        ).pack(anchor="w", pady=(0, 6))
-        list_frame = tk.Frame(left, bg=BORDER, bd=0, highlightthickness=1,
-                              highlightbackground=BORDER)
-        list_frame.pack(fill="both", expand=True)
-        self.drives_view = ttk.Treeview(
-            list_frame, columns=("disc", "model", "total", "liber", "stare"),
-            show="headings", selectmode="browse",
+            sidebar, text="Discuri USB cunoscute", font=FONT_SECTION,
+            bg=BG, fg=TEXT,
+        ).pack(anchor="w", pady=(16, 8))
+
+        # zonă de carduri, derulabilă
+        canvas_frame = tk.Frame(sidebar, bg=BG)
+        canvas_frame.pack(fill="both", expand=True)
+        self.cards_canvas = tk.Canvas(
+            canvas_frame, bg=BG, highlightthickness=0, bd=0
         )
-        self.drives_view.heading("disc", text="Disc")
-        self.drives_view.heading("model", text="Model")
-        self.drives_view.heading("total", text="Total")
-        self.drives_view.heading("liber", text="Liber")
-        self.drives_view.heading("stare", text="Stare")
-        self.drives_view.column("disc", width=150, anchor="w")
-        self.drives_view.column("model", width=180, anchor="w")
-        self.drives_view.column("total", width=90, anchor="e", stretch=False)
-        self.drives_view.column("liber", width=90, anchor="e", stretch=False)
-        self.drives_view.column("stare", width=110, anchor="center", stretch=False)
-        self.drives_view.tag_configure("connected", foreground=TEXT)
-        self.drives_view.tag_configure("disconnected", foreground=MUTED)
-        self.drives_view.pack(side="left", fill="both", expand=True)
-        scroll = ttk.Scrollbar(
-            list_frame, orient="vertical", command=self.drives_view.yview,
+        self.cards_scroll = ttk.Scrollbar(
+            canvas_frame, orient="vertical", command=self.cards_canvas.yview,
             style="Thin.Vertical.TScrollbar"
         )
-        self.drives_view.configure(yscrollcommand=scroll.set)
-        scroll.pack(side="right", fill="y")
-        self.drives_view.bind("<<TreeviewSelect>>", lambda _e: self._on_drive_selected())
-
-        # panou detalii (dreapta)
-        right = ttk.Frame(body, style="TFrame")
-        right.pack(side="left", fill="both", expand=True)
-        self.notebook = ttk.Notebook(right)
-        self.notebook.pack(fill="both", expand=True)
-
-        self._build_details_tab()
-        self._build_structure_tab()
-        self._build_history_tab()
-
-        # --- bara de stare ------------------------------------------------
-        status = tk.Frame(self, bg=PANEL, bd=0, highlightthickness=1,
-                          highlightbackground=BORDER)
-        status.pack(fill="x", side="bottom")
-        self.status_label = tk.Label(
-            status, text="Se pornește detectarea…", font=FONT_SMALL,
-            bg=PANEL, fg=MUTED, anchor="w", padx=14, pady=6
+        self.cards_canvas.configure(yscrollcommand=self.cards_scroll.set)
+        self.cards_inner = tk.Frame(self.cards_canvas, bg=BG)
+        self.cards_window = self.cards_canvas.create_window(
+            (0, 0), window=self.cards_inner, anchor="nw"
         )
-        self.status_label.pack(fill="x")
+        self.cards_inner.bind(
+            "<Configure>",
+            lambda _e: self.cards_canvas.configure(
+                scrollregion=self.cards_canvas.bbox("all")
+            ),
+        )
+        self.cards_canvas.bind(
+            "<Configure>",
+            lambda e: self.cards_canvas.itemconfigure(
+                self.cards_window, width=e.width
+            ),
+        )
+        self._bind_wheel(self.cards_canvas, self.cards_inner)
+        self.cards_canvas.pack(side="left", fill="both", expand=True)
+        self.cards_scroll.pack(side="right", fill="y")
 
-    def _build_details_tab(self) -> None:
-        tab = ttk.Frame(self.notebook, style="Card.TFrame", padding=24)
-        self.notebook.add(tab, text="   Detalii   ")
-        self.details_tab = tab
+    def _bind_wheel(self, widget, *targets) -> None:
+        def on_wheel(event):
+            delta = -1 if event.delta > 0 else 1
+            widget.yview_scroll(delta, "units")
 
+        for target in targets:
+            target.bind("<MouseWheel>", on_wheel)
+            target.bind("<Enter>", lambda _e, t=target: t.bind_all("<MouseWheel>", on_wheel))
+            target.bind("<Leave>", lambda _e: self.unbind_all("<MouseWheel>"))
+
+    # --- panoul principal (dreapta) ----------------------------------------
+
+    def _build_main_pane(self, parent) -> None:
+        pane = tk.Frame(parent, bg=CARD, highlightthickness=1,
+                        highlightbackground=BORDER)
+        pane.grid(row=0, column=1, sticky="nsew")
+        pane.columnconfigure(0, weight=1)
+        pane.rowconfigure(5, weight=1)  # sectiunea structura se extinde
+
+        # rand 0 — antet disc
+        header = tk.Frame(pane, bg=CARD)
+        header.grid(row=0, column=0, sticky="ew", padx=24, pady=(20, 0))
         self.detail_title = tk.Label(
-            tab, text="Selectează un disc", font=(FONT, 18, "bold"),
-            bg=PANEL, fg=TEXT
+            header, text="Selectează un disc", font=FONT_TITLE, bg=CARD, fg=TEXT
         )
         self.detail_title.pack(anchor="w")
-        self.detail_state = tk.Label(
-            tab, text="", font=(FONT, 10, "bold"), bg=PANEL, fg=MUTED
+        self.detail_subtitle = tk.Label(
+            header, text="", font=FONT_SUBTITLE, bg=CARD, fg=MUTED
         )
-        self.detail_state.pack(anchor="w", pady=(2, 14))
+        self.detail_subtitle.pack(anchor="w")
 
-        self.usage_canvas = tk.Canvas(
-            tab, height=12, bg=PANEL, bd=0, highlightthickness=0
+        # rand 1 — perechi de detalii
+        details = tk.Frame(pane, bg=CARD)
+        details.grid(row=1, column=0, sticky="ew", padx=24, pady=(16, 0))
+        self.detail_pair_labels: list[tk.Label] = []
+        self.detail_pair_values: list[tk.Label] = []
+        labels = (
+            "Literă", "Etichetă", "Fișier sistem", "Serial disk",
+            "Prima detectare", "Ultima detectare", "Ultima scanare",
         )
-        self.usage_canvas.pack(fill="x")
-        self._last_usage_percent = 0.0
-        self.usage_canvas.bind(
-            "<Configure>", lambda _e: self._draw_usage_bar(self._last_usage_percent)
-        )
-        self.usage_text = tk.Label(
-            tab, text="", font=FONT_SMALL, bg=PANEL, fg=MUTED, anchor="w"
-        )
-        self.usage_text.pack(anchor="w", pady=(6, 18))
+        for index, label in enumerate(labels):
+            row, column = divmod(index, 4)
+            cell = tk.Frame(details, bg=CARD)
+            cell.grid(row=row, column=column, sticky="w", padx=(0, 28), pady=3)
+            pair = tk.Label(
+                cell, text=f"{label}: ", font=(FONT, 10, "bold"), bg=CARD, fg=TEXT
+            )
+            pair.pack(side="left")
+            value = tk.Label(cell, text="—", font=FONT_UI, bg=CARD, fg=TEXT)
+            value.pack(side="left")
+            self.detail_pair_labels.append(pair)
+            self.detail_pair_values.append(value)
 
-        grid = ttk.Frame(tab, style="Card.TFrame")
-        grid.pack(fill="x")
-        grid.columnconfigure(0, weight=1)
-        grid.columnconfigure(1, weight=1)
-        self.detail_rows: list[tuple[tk.Label, tk.Label]] = []
-        for index, label in enumerate((
-            "Model", "Număr serie disc", "Sistem de fișiere",
-            "Capacitate totală", "Spațiu ocupat", "Spațiu liber",
-            "Prima conectare", "Ultima conectare", "Ultima scanare",
-        )):
-            row, column = divmod(index, 2)
-            cell = ttk.Frame(grid, style="Card.TFrame")
-            cell.grid(row=row, column=column, sticky="ew", padx=(0, 24), pady=5)
-            tk.Label(
-                cell, text=label.upper(), font=(FONT, 8), bg=PANEL, fg=MUTED
-            ).pack(anchor="w")
-            value = tk.Label(cell, text="—", font=(FONT, 11), bg=PANEL, fg=TEXT)
-            value.pack(anchor="w")
-            self.detail_rows.append((value,))
-
-    def _build_structure_tab(self) -> None:
-        tab = ttk.Frame(self.notebook, style="Card.TFrame", padding=16)
-        self.notebook.add(tab, text="   Structură   ")
-        self.structure_tab = tab
-
-        bar = ttk.Frame(tab, style="Card.TFrame")
-        bar.pack(fill="x", pady=(0, 8))
-        self.structure_info = tk.Label(
-            bar, text="", font=FONT_UI, bg=PANEL, fg=MUTED, anchor="w"
+        # rand 2 — bara „Ocupat"
+        bar_row = tk.Frame(pane, bg=CARD)
+        bar_row.grid(row=2, column=0, sticky="ew", padx=24, pady=(18, 4))
+        bar_row.columnconfigure(1, weight=1)
+        tk.Label(
+            bar_row, text="Ocupat", font=(FONT, 10, "bold"), bg=CARD, fg=TEXT
+        ).grid(row=0, column=0, sticky="w")
+        self.occupancy_canvas = tk.Canvas(
+            bar_row, height=14, bg=CARD, bd=0, highlightthickness=0
         )
-        self.structure_info.pack(side="left")
+        self.occupancy_canvas.grid(row=0, column=1, sticky="ew", padx=(12, 12))
+        self.occupancy_percent = tk.Label(
+            bar_row, text="—", font=(FONT, 10, "bold"), bg=CARD, fg=TEXT
+        )
+        self.occupancy_percent.grid(row=0, column=2, sticky="e")
+        self._occupancy_percent_value = 0.0
+        self.occupancy_canvas.bind(
+            "<Configure>",
+            lambda _e: self._draw_occupancy(self._occupancy_percent_value),
+        )
+
+        # rand 3 — sumar Total / Liber / Ocupat
+        summary = tk.Frame(pane, bg=CARD)
+        summary.grid(row=3, column=0, sticky="ew", padx=24)
+        self.summary_total = self._summary_value(summary, "Total")
+        self.summary_free = self._summary_value(summary, "Liber")
+        self.summary_used = self._summary_value(summary, "Ocupat")
+
+        # rand 4 — separator
+        tk.Frame(pane, bg=BORDER, height=1).grid(
+            row=4, column=0, sticky="ew", padx=24, pady=(16, 0)
+        )
+
+        # rand 5 — sectiunea Structura fisierelor (se extinde)
+        structure = tk.Frame(pane, bg=CARD)
+        structure.grid(row=5, column=0, sticky="nsew", padx=24, pady=(8, 12))
+        structure.columnconfigure(0, weight=1)
+        structure.rowconfigure(3, weight=1)
+
+        header_s = tk.Frame(structure, bg=CARD)
+        header_s.grid(row=0, column=0, sticky="ew")
+        tk.Label(
+            header_s, text="Structură fișiere", font=FONT_SECTION,
+            bg=CARD, fg=TEXT,
+        ).pack(side="left")
         self.rescan_button = ttk.Button(
-            bar, text="Rescanează", style="Ghost.TButton",
+            header_s, text="Actualizează structura", style="Ghost.TButton",
             command=self.scan_selected,
         )
         self.rescan_button.pack(side="right")
 
-        frame = tk.Frame(tab, bg=BORDER, bd=0, highlightthickness=1,
-                         highlightbackground=BORDER)
-        frame.pack(fill="both", expand=True)
+        self.structure_info = tk.Label(
+            structure,
+            text="Extinde directoarele pentru încărcare la cerere, "
+                 "în pagini de 500 de elemente.",
+            font=FONT_SMALL, bg=CARD, fg=MUTED, anchor="w",
+        )
+        self.structure_info.grid(row=1, column=0, sticky="ew", pady=(4, 8))
+
+        tree_frame = tk.Frame(structure, bg=BORDER, highlightthickness=1,
+                              highlightbackground=BORDER)
+        tree_frame.grid(row=3, column=0, sticky="nsew")
         self.structure_view = ttk.Treeview(
-            frame, columns=("nume", "tip", "dimensiune"), show="tree headings",
+            tree_frame, columns=("tip", "dimensiune"), show="tree headings",
             selectmode="browse",
         )
         self.structure_view.heading("#0", text="Nume")
-        self.structure_view.heading("nume", text="Cale element")
         self.structure_view.heading("tip", text="Tip")
         self.structure_view.heading("dimensiune", text="Dimensiune")
-        self.structure_view.column("#0", width=330, anchor="w")
-        self.structure_view.column("nume", width=0, anchor="w", stretch=False)
-        self.structure_view.column("tip", width=110, anchor="w", stretch=False)
-        self.structure_view.column("dimensiune", width=130, anchor="e", stretch=False)
+        self.structure_view.column("#0", width=460, anchor="w")
+        self.structure_view.column("tip", width=120, anchor="w", stretch=False)
+        self.structure_view.column("dimensiune", width=140, anchor="e", stretch=False)
         self.structure_view.tag_configure("more", foreground=ACCENT)
         self.structure_view.pack(side="left", fill="both", expand=True)
         scroll = ttk.Scrollbar(
-            frame, orient="vertical", command=self.structure_view.yview,
+            tree_frame, orient="vertical", command=self.structure_view.yview,
             style="Thin.Vertical.TScrollbar"
         )
         self.structure_view.configure(yscrollcommand=scroll.set)
@@ -380,48 +390,165 @@ class HddListApp(tk.Tk):
             "<<TreeviewOpen>>", lambda _e: self._on_structure_open()
         )
 
-    def _build_history_tab(self) -> None:
-        tab = ttk.Frame(self.notebook, style="Card.TFrame", padding=16)
-        self.notebook.add(tab, text="   Istoric   ")
-        self.history_tab = tab
+        # rand 6 — separator
+        tk.Frame(pane, bg=BORDER, height=1).grid(
+            row=6, column=0, sticky="ew", padx=24, pady=(0, 0)
+        )
 
+        # rand 7 — sectiunea Istoric
+        history = tk.Frame(pane, bg=CARD)
+        history.grid(row=7, column=0, sticky="ew", padx=24, pady=(4, 16))
+        history.columnconfigure(0, weight=1)
+        header_h = tk.Frame(history, bg=CARD)
+        header_h.grid(row=0, column=0, sticky="ew", pady=(0, 6))
+        tk.Label(
+            header_h, text="Istoricul conectărilor", font=FONT_SECTION,
+            bg=CARD, fg=TEXT,
+        ).pack(side="left")
         self.history_info = tk.Label(
-            tab, text="", font=FONT_UI, bg=PANEL, fg=MUTED, anchor="w"
+            header_h, text="", font=FONT_SMALL, bg=CARD, fg=MUTED
         )
-        self.history_info.pack(anchor="w", pady=(0, 8))
+        self.history_info.pack(side="right")
 
-        frame = tk.Frame(tab, bg=BORDER, bd=0, highlightthickness=1,
-                         highlightbackground=BORDER)
-        frame.pack(fill="both", expand=True)
+        history_frame = tk.Frame(history, bg=BORDER, highlightthickness=1,
+                                 highlightbackground=BORDER)
+        history_frame.grid(row=1, column=0, sticky="ew")
         self.history_view = ttk.Treeview(
-            frame, columns=("data", "litera", "eticheta", "total", "ocupat"),
-            show="headings",
+            history_frame, columns=("data", "litera", "eticheta", "total", "liber"),
+            show="headings", height=6,
         )
-        self.history_view.heading("data", text="Data conectării")
-        self.history_view.heading("litera", text="Literă")
-        self.history_view.heading("eticheta", text="Etichetă volum")
-        self.history_view.heading("total", text="Total")
-        self.history_view.heading("ocupat", text="Ocupat")
-        self.history_view.column("data", width=160, anchor="w")
-        self.history_view.column("litera", width=70, anchor="center")
-        self.history_view.column("eticheta", width=200, anchor="w")
-        self.history_view.column("total", width=100, anchor="e")
-        self.history_view.column("ocupat", width=100, anchor="e")
+        for column, text, width, anchor in (
+            ("data", "Data", 150, "w"),
+            ("litera", "Literă", 70, "center"),
+            ("eticheta", "Etichetă", 240, "w"),
+            ("total", "Total", 120, "e"),
+            ("liber", "Liber", 120, "e"),
+        ):
+            self.history_view.heading(column, text=text)
+            self.history_view.column(column, width=width, anchor=anchor)
         self.history_view.pack(side="left", fill="both", expand=True)
-        scroll = ttk.Scrollbar(
-            frame, orient="vertical", command=self.history_view.yview,
-            style="Thin.Vertical.TScrollbar"
+
+    def _summary_value(self, parent, label) -> tk.Label:
+        cell = tk.Frame(parent, bg=CARD)
+        cell.pack(side="left", padx=(0, 40))
+        tk.Label(
+            cell, text=f"{label}: ", font=(FONT, 10, "bold"), bg=CARD, fg=TEXT
+        ).pack(side="left")
+        value = tk.Label(cell, text="—", font=FONT_UI, bg=CARD, fg=TEXT)
+        value.pack(side="left")
+        return value
+
+    def _build_status_bar(self) -> None:
+        status = tk.Frame(self, bg=CARD, highlightthickness=1,
+                          highlightbackground=BORDER)
+        status.pack(fill="x", side="bottom")
+        self.status_label = tk.Label(
+            status, text="Se pornește detectarea…", font=FONT_SMALL,
+            bg=CARD, fg=MUTED, anchor="w", padx=14, pady=6
         )
-        self.history_view.configure(yscrollcommand=scroll.set)
-        scroll.pack(side="right", fill="y")
+        self.status_label.pack(fill="x")
+
+    # ------------------------------------------------------------------
+    # Carduri de diskuri (stânga)
+    # ------------------------------------------------------------------
+    def _render_drive_cards(self) -> None:
+        for card in list(self._cards.values()):
+            card.destroy()
+        self._cards.clear()
+        for widget in self.cards_inner.winfo_children():
+            widget.destroy()
+
+        summaries = self.repository.get_drives()
+        if not summaries:
+            tk.Label(
+                self.cards_inner,
+                text="Niciun disc cunoscut încă.\nApasă „Detectează” cu un disc USB conectat.",
+                font=FONT_UI, bg=BG, fg=MUTED, justify="left",
+            ).pack(anchor="w", pady=8)
+            return
+
+        for summary in summaries:
+            self._make_drive_card(self.cards_inner, summary)
+
+        if self._current_drive_id in self._cards:
+            self._select_card(self._current_drive_id, refresh=False)
+        elif summaries:
+            self._select_card(summaries[0].id)
+
+    def _make_drive_card(self, parent, summary: DriveSummary) -> None:
+        connected = summary.id in self._connected
+        letter = summary.drive_letter.rstrip("\\")
+        free = summary.total_bytes - summary.used_bytes
+        percent_used = (
+            summary.used_bytes / summary.total_bytes * 100
+            if summary.total_bytes
+            else 0
+        )
+
+        card = tk.Frame(
+            parent, bg=CARD, highlightthickness=1, highlightbackground=BORDER
+        )
+        card.pack(fill="x", pady=(0, 10), ipadx=2, ipady=1)
+        self._cards[summary.id] = card
+
+        top = tk.Frame(card, bg=CARD)
+        top.pack(fill="x", padx=14, pady=(10, 0))
+        tk.Label(
+            top, text=f"{letter} — {summary.volume_label or 'Fără etichetă'}",
+            font=(FONT, 11, "bold"), bg=CARD, fg=TEXT,
+        ).pack(side="left")
+        badge = tk.Label(
+            top,
+            text="Conectat" if connected else "Deconectat",
+            font=(FONT, 9, "bold"),
+            bg=CARD,
+            fg=GREEN if connected else MUTED,
+        )
+        badge.pack(side="right")
+
+        tk.Label(
+            card, text=summary.model or "—", font=FONT_UI,
+            bg=CARD, fg=MUTED, anchor="w",
+        ).pack(fill="x", padx=14)
+
+        free_label = tk.Label(
+            card,
+            text=f"Liber: {format_bytes(free)} din {format_bytes(summary.total_bytes)}",
+            font=FONT_SMALL, bg=CARD, fg=MUTED, anchor="w",
+        )
+        free_label.pack(fill="x", padx=14, pady=(2, 0))
+
+        bar = tk.Canvas(card, height=6, bg=CARD, bd=0, highlightthickness=0)
+        bar.pack(fill="x", padx=14, pady=(6, 12))
+        bar.bind(
+            "<Configure>",
+            lambda e, p=percent_used, c=bar: self._draw_bar(c, p, 6),
+        )
+
+        for widget in (card, top, badge, free_label):
+            widget.bind("<Button-1>", lambda _e, i=summary.id: self._select_card(i))
+
+    def _select_card(self, drive_id: str, refresh: bool = True) -> None:
+        if drive_id not in self._cards:
+            return
+        self._current_drive_id = drive_id
+        for card_id, card in self._cards.items():
+            if card_id == drive_id:
+                card.configure(
+                    highlightthickness=2, highlightbackground=ACCENT
+                )
+            else:
+                card.configure(highlightthickness=1, highlightbackground=BORDER)
+        if refresh:
+            self._on_drive_selected()
 
     # ------------------------------------------------------------------
     # Detectare
     # ------------------------------------------------------------------
     def refresh_drives(self) -> None:
         """Pornește detectarea în fundal (la pornire, manual sau la eveniment)."""
-        self.status_label.configure(text="Se detectează diskurile USB…")
-        self.refresh_button.configure(state="disabled")
+        self.status_label.configure(text="Se detectează discurile USB…")
+        self.detect_button.configure(state="disabled")
         threading.Thread(
             target=self._detect_worker, name="HddListDetector", daemon=True
         ).start()
@@ -440,7 +567,7 @@ class HddListApp(tk.Tk):
         for drive_id in list(self._scan_cancel_events):
             if drive_id not in self._connected:
                 self._scan_cancel_events[drive_id].set()
-        self._reload_drive_list()
+        self._render_drive_cards()
         # Auto-scanare doar la prima detectare (fără scanare salvată).
         for summary in self.repository.get_drives():
             if (
@@ -451,96 +578,57 @@ class HddListApp(tk.Tk):
             ):
                 self._enqueue_scan(summary.id, auto=True)
         self.status_label.configure(
-            text=f"{len(drives)} disk USB conectat(e) · "
-                 f"{len(self.repository.get_drives())} cunoscut(e) în total."
+            text=f"{len(drives)} discuri USB conectate. "
+                 "Datele au fost actualizate."
         )
-
-    def _reload_drive_list(self) -> None:
-        selection = self.drives_view.selection()
-        self.drives_view.delete(*self.drives_view.get_children())
-        for summary in self.repository.get_drives():
-            connected = summary.id in self._connected
-            letter = summary.drive_letter.rstrip("\\") or "—"
-            display = f"{summary.volume_label or 'Fără etichetă'}  ({letter})"
-            self.drives_view.insert(
-                "",
-                "end",
-                iid=summary.id,
-                values=(
-                    display,
-                    summary.model or "—",
-                    format_bytes(summary.total_bytes),
-                    format_bytes(summary.total_bytes - summary.used_bytes),
-                    "Conectat" if connected else "Deconectat",
-                ),
-                tags=("connected" if connected else "disconnected",),
-            )
-        if selection and self.drives_view.exists(selection[0]):
-            self.drives_view.selection_set(selection[0])
-        elif self.drives_view.get_children():
-            first = self.drives_view.get_children()[0]
-            self.drives_view.selection_set(first)
 
     # ------------------------------------------------------------------
     # Selecție disk curent
     # ------------------------------------------------------------------
     def _on_drive_selected(self) -> None:
-        selected = self.drives_view.selection()
-        drive_id = selected[0] if selected else None
-        self._current_drive_id = drive_id
-        summaries = {
-            summary.id: summary for summary in self.repository.get_drives()
-        }
+        drive_id = self._current_drive_id
+        summaries = {summary.id: summary for summary in self.repository.get_drives()}
         summary = summaries.get(drive_id)
         self._render_details(summary)
         self._render_structure(summary)
         self._render_history(summary)
-        can_scan = (
-            summary is not None and summary.id in self._connected
-        )
+        can_scan = summary is not None and summary.id in self._connected
         self.scan_button.configure(state="normal" if can_scan else "disabled")
         self.rescan_button.configure(state="normal" if can_scan else "disabled")
 
     def _render_details(self, summary: Optional[DriveSummary]) -> None:
         if summary is None:
             self.detail_title.configure(text="Selectează un disc")
-            self.detail_state.configure(text="", fg=MUTED)
-            self.usage_text.configure(text="")
-            self.usage_canvas.delete("all")
-            for (value,) in self.detail_rows:
+            self.detail_subtitle.configure(text="")
+            for value in self.detail_pair_values:
                 value.configure(text="—")
+            self.occupancy_percent.configure(text="—")
+            self._draw_occupancy(0)
+            self.summary_total.configure(text="—")
+            self.summary_free.configure(text="—")
+            self.summary_used.configure(text="—")
             return
 
-        connected = summary.id in self._connected
         letter = summary.drive_letter.rstrip("\\")
         self.detail_title.configure(
-            text=f"{summary.volume_label or 'Fără etichetă'} ({letter})"
+            text=f"{letter} — {summary.volume_label or 'Fără etichetă'}"
         )
-        self.detail_state.configure(
-            text="● Conectat acum" if connected else "○ Deconectat",
-            fg=GREEN if connected else MUTED,
-        )
+        self.detail_subtitle.configure(text=summary.model or "—")
+
         free = summary.total_bytes - summary.used_bytes
         percent_used = (
             summary.used_bytes / summary.total_bytes * 100
             if summary.total_bytes
             else 0
         )
-        self.usage_text.configure(
-            text=(
-                f"{format_bytes(summary.used_bytes)} ocupat din "
-                f"{format_bytes(summary.total_bytes)} · "
-                f"{format_bytes(free)} liber ({percent_used:.1f}% ocupat)"
-            )
-        )
-        self._draw_usage_bar(percent_used)
+        self._draw_occupancy(percent_used)
+        self.occupancy_percent.configure(text=f"{percent_used:.1f} %")
+
         values = (
-            summary.model or "—",
-            summary.serial_number or "—",
+            f"{letter}\\",
+            summary.volume_label or "—",
             summary.file_system or "—",
-            format_bytes(summary.total_bytes),
-            format_bytes(summary.used_bytes),
-            format_bytes(free),
+            summary.serial_number or "—",
             format_dt(summary.first_seen),
             f"{format_dt(summary.last_seen)} ({_rel_time(summary.last_seen)})",
             (
@@ -549,19 +637,34 @@ class HddListApp(tk.Tk):
                 else "niciodată"
             ),
         )
-        for (value,), text_value in zip(self.detail_rows, values):
+        for value, text_value in zip(self.detail_pair_values, values):
             value.configure(text=text_value)
 
-    def _draw_usage_bar(self, percent_used: float) -> None:
-        self._last_usage_percent = percent_used
-        canvas = self.usage_canvas
+        self.summary_total.configure(text=format_bytes(summary.total_bytes))
+        self.summary_free.configure(text=format_bytes(free))
+        self.summary_used.configure(text=format_bytes(summary.used_bytes))
+
+    def _draw_occupancy(self, percent_used: float) -> None:
+        self._occupancy_percent_value = percent_used
+        canvas = self.occupancy_canvas
         canvas.delete("all")
         width = max(canvas.winfo_width(), 10)
-        canvas.create_rectangle(0, 0, width, 12, fill=PANEL_2, outline="")
+        canvas.create_rectangle(0, 0, width, 14, fill=TRACK, outline="")
         fill_width = int(width * min(percent_used, 100.0) / 100)
         if fill_width > 0:
-            color = ACCENT if percent_used < 85 else RED
-            canvas.create_rectangle(0, 0, fill_width, 12, fill=color, outline="")
+            color = GREEN if percent_used < 90 else "#D97706"
+            canvas.create_rectangle(0, 0, fill_width, 14, fill=color, outline="")
+
+    @staticmethod
+    def _draw_bar(canvas: tk.Canvas, percent: float, height: int) -> None:
+        canvas.delete("all")
+        width = max(canvas.winfo_width(), 10)
+        canvas.create_rectangle(0, 0, width, height, fill=TRACK, outline="")
+        fill_width = int(width * min(percent, 100.0) / 100)
+        if fill_width > 0:
+            canvas.create_rectangle(
+                0, 0, fill_width, height, fill=GREEN, outline=""
+            )
 
     def _render_structure(self, summary: Optional[DriveSummary]) -> None:
         view = self.structure_view
@@ -570,12 +673,15 @@ class HddListApp(tk.Tk):
         self._more_offsets.clear()
         self._loaded_tree_drive = summary.id if summary else None
         if summary is None:
-            self.structure_info.configure(text="Selectează un disc.")
+            self.structure_info.configure(
+                text="Extinde directoarele pentru încărcare la cerere, "
+                     "în pagini de 500 de elemente."
+            )
             return
         if not summary.last_scan:
             self.structure_info.configure(
                 text="Nicio structură salvată. Se scansează automat la conectare, "
-                     "sau apasă „Rescanează”."
+                     "sau apasă „Actualizează structura”."
                 if summary.id in self._connected
                 else "Nicio structură salvată. Discul nu este conectat."
             )
@@ -583,13 +689,14 @@ class HddListApp(tk.Tk):
         directories, files = self.repository.get_structure_summary(summary.id)
         self.structure_info.configure(
             text=f"Ultima scanare: {format_dt(summary.last_scan)} · "
-                 f"{directories:,} foldere, {files:,} fișiere".replace(",", ".")
+                 + f"{directories:,}".replace(",", ".") + " foldere, "
+                 + f"{files:,}".replace(",", ".") + " fișiere"
         )
         root_node = self.repository.get_node(summary.id, 0)
         if root_node is None:
             return
         root_id = view.insert(
-            "", "end", text=root_node.name, values=("", "Volum", format_bytes(summary.total_bytes)),
+            "", "end", text=root_node.name, values=("Volum", format_bytes(summary.total_bytes)),
             open=False,
         )
         self._load_structure_page(summary.id, root_id, 0, 0)
@@ -604,7 +711,6 @@ class HddListApp(tk.Tk):
                 parent_iid, "end",
                 text=node.name,
                 values=(
-                    node.name,
                     "Folder" if node.is_directory else "Fișier",
                     "" if node.is_directory else format_bytes(node.size_bytes),
                 ),
@@ -618,7 +724,7 @@ class HddListApp(tk.Tk):
             more_iid = self.structure_view.insert(
                 parent_iid, "end",
                 text=f"· · · încarcă următoarele {PAGE_SIZE} elemente · · ·",
-                values=("", "", ""),
+                values=("", ""),
                 tags=("more",),
             )
             self._more_offsets[more_iid] = (
@@ -655,11 +761,11 @@ class HddListApp(tk.Tk):
         view = self.history_view
         view.delete(*view.get_children())
         if summary is None:
-            self.history_info.configure(text="Selectează un disc.")
+            self.history_info.configure(text="")
             return
         entries = self.repository.get_history(summary.id, limit=100)
         self.history_info.configure(
-            text=f"{len(entries)} conectări înregistrate (ultimele 100)"
+            text=f"{len(entries)} conectări înregistrate (ultimele 100 afișate)"
         )
         for index, entry in enumerate(entries):
             view.insert(
@@ -669,7 +775,7 @@ class HddListApp(tk.Tk):
                     entry.drive_letter.rstrip("\\"),
                     entry.volume_label or "—",
                     format_bytes(entry.total_bytes),
-                    format_bytes(entry.used_bytes),
+                    format_bytes(entry.total_bytes - entry.used_bytes),
                 ),
             )
 
@@ -680,8 +786,6 @@ class HddListApp(tk.Tk):
         drive_id = self._current_drive_id
         if not drive_id or drive_id not in self._connected:
             return
-        if drive_id in self._scan_cancel_events:
-            return  # deja rulează
         self._enqueue_scan(drive_id, auto=False)
 
     def _enqueue_scan(self, drive_id: str, auto: bool) -> None:
@@ -694,7 +798,7 @@ class HddListApp(tk.Tk):
         self._scan_queue.put(drive_id)
         self.status_label.configure(
             text=("Scanare programată" if auto else "Scanare pornită")
-            + f" pentru {drive_id}."
+            + f" pentru {drive_id}. Structura veche rămâne până la finalizare."
         )
 
     def _scan_worker(self) -> None:
@@ -711,7 +815,8 @@ class HddListApp(tk.Tk):
                 connected = self._connected.get(drive_id)
                 if connected is None or not os.path.isdir(connected.drive_letter):
                     raise FileNotFoundError(
-                        f"Volumul nu mai este disponibil: {connected.drive_letter if connected else drive_id}"
+                        f"Volumul nu mai este disponibil: "
+                        f"{connected.drive_letter if connected else drive_id}"
                     )
                 session = self.repository.begin_structure_scan(drive_id)
                 try:
@@ -744,16 +849,19 @@ class HddListApp(tk.Tk):
                 message = self.messages.get_nowait()
                 kind = message[0]
                 if kind == "detect_done":
+                    self.detect_button.configure(state="normal")
                     self._apply_detection(message[1])
                 elif kind == "detect_error":
+                    self.detect_button.configure(state="normal")
                     self.status_label.configure(
                         text=f"Eroare la detectare: {message[1]}"
                     )
                 elif kind == "scan_progress":
                     drive_id, directories, files, path = message[1:5]
                     self.status_label.configure(
-                        text=f"Se scanează {drive_id}… {directories:,} foldere, "
-                             f"{files:,} fișiere".replace(",", ".")
+                        text=f"Se scanează {drive_id}… "
+                             + f"{directories:,}".replace(",", ".") + " foldere, "
+                             + f"{files:,}".replace(",", ".") + " fișiere"
                     )
                 elif kind == "scan_done":
                     drive_id, result = message[1], message[2]
@@ -764,7 +872,8 @@ class HddListApp(tk.Tk):
                     )
                     self._after_scan(drive_id, True)
                     self.status_label.configure(
-                        text=f"Scanare finalizată pentru {drive_id}.{extra}"
+                        text=f"Scanare finalizată pentru {drive_id}.{extra} "
+                             "Datele au fost actualizate."
                     )
                 elif kind == "scan_cancelled":
                     self._after_scan(message[1], False)
@@ -782,7 +891,7 @@ class HddListApp(tk.Tk):
             while True:
                 self.notifier.events.get_nowait()
                 self.status_label.configure(
-                    text="Schimbare de diskuri detectată — se reîmprospătează…"
+                    text="Schimbare de discuri detectată — se reîmprospătează…"
                 )
                 self.refresh_drives()
         except queue.Empty:
@@ -790,16 +899,12 @@ class HddListApp(tk.Tk):
         self.after(200, self._drain_messages)
 
     def _after_scan(self, drive_id: str, succeeded: bool) -> None:
-        if succeeded:
-            self.status_label.configure(
-                text=f"Scanare finalizată pentru {drive_id}."
-            )
-        else:
+        if not succeeded:
             self.status_label.configure(
                 text=f"Scanare oprită pentru {drive_id}. "
                      "Arborele anterior a fost păstrat."
             )
-        self._reload_drive_list()
+        self._render_drive_cards()
         if self._current_drive_id == drive_id:
             summaries = {
                 summary.id: summary for summary in self.repository.get_drives()
@@ -820,5 +925,5 @@ class HddListApp(tk.Tk):
 
 
 def run_app(database_path: Optional[str] = None) -> None:
-    app = HddListApp(database_path)
+    app = HddListApp()
     app.mainloop()
