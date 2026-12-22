@@ -13,82 +13,71 @@ public sealed class WindowsUsbDriveDetector : IUsbDriveDetector
     private static IReadOnlyList<DetectedDrive> Detect(CancellationToken cancellationToken)
     {
         var drives = new Dictionary<string, DetectedDrive>(StringComparer.OrdinalIgnoreCase);
-        using var diskSearcher = new ManagementObjectSearcher(
-            "SELECT DeviceID, Model, SerialNumber, InterfaceType, PNPDeviceID FROM Win32_DiskDrive");
-        using var diskCollection = diskSearcher.Get();
+        using var volumeSearcher = new ManagementObjectSearcher(
+            "SELECT DeviceID, VolumeName, VolumeSerialNumber, FileSystem, Size, FreeSpace FROM Win32_LogicalDisk");
+        using var volumeCollection = volumeSearcher.Get();
 
-        foreach (ManagementObject disk in diskCollection)
+        foreach (ManagementObject volume in volumeCollection)
         {
-            using (disk)
+            using (volume)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                if (!IsUsbDisk(disk))
+                var volumeId = GetString(volume, "DeviceID");
+                var totalBytes = GetInt64(volume, "Size");
+                if (volumeId.Length == 0 || totalBytes <= 0)
                 {
                     continue;
                 }
 
-                var diskId = GetString(disk, "DeviceID");
-                if (diskId.Length == 0)
-                {
-                    continue;
-                }
+                var volumeSerial = GetString(volume, "VolumeSerialNumber");
+                var volumeLabel = GetString(volume, "VolumeName");
+                var fileSystem = GetString(volume, "FileSystem");
+                var freeBytes = Math.Clamp(GetInt64(volume, "FreeSpace"), 0, totalBytes);
+                var driveLetter = volumeId.EndsWith('\\') ? volumeId : volumeId + "\\";
 
-                var model = GetString(disk, "Model");
-                var diskSerial = GetString(disk, "SerialNumber");
-                using var partitionSearcher = new ManagementObjectSearcher(
-                    $"ASSOCIATORS OF {{Win32_DiskDrive.DeviceID='{EscapeWql(diskId)}'}} " +
-                    "WHERE AssocClass = Win32_DiskDriveToDiskPartition");
-                using var partitionCollection = partitionSearcher.Get();
-
-                foreach (ManagementObject partition in partitionCollection)
+                try
                 {
-                    using (partition)
+                    using var partitionCollection = volume.GetRelated("Win32_DiskPartition");
+                    foreach (ManagementObject partition in partitionCollection)
                     {
-                        cancellationToken.ThrowIfCancellationRequested();
-                        var partitionId = GetString(partition, "DeviceID");
-                        if (partitionId.Length == 0)
+                        using (partition)
                         {
-                            continue;
-                        }
-
-                        using var volumeSearcher = new ManagementObjectSearcher(
-                            $"ASSOCIATORS OF {{Win32_DiskPartition.DeviceID='{EscapeWql(partitionId)}'}} " +
-                            "WHERE AssocClass = Win32_LogicalDiskToPartition");
-                        using var volumeCollection = volumeSearcher.Get();
-
-                        foreach (ManagementObject volume in volumeCollection)
-                        {
-                            using (volume)
+                            cancellationToken.ThrowIfCancellationRequested();
+                            using var diskCollection = partition.GetRelated("Win32_DiskDrive");
+                            foreach (ManagementObject disk in diskCollection)
                             {
-                                cancellationToken.ThrowIfCancellationRequested();
-                                var volumeId = GetString(volume, "DeviceID");
-                                var totalBytes = GetInt64(volume, "Size");
-                                if (volumeId.Length == 0 || totalBytes <= 0)
+                                using (disk)
                                 {
-                                    continue;
+                                    cancellationToken.ThrowIfCancellationRequested();
+                                    if (!IsUsbDisk(disk))
+                                    {
+                                        continue;
+                                    }
+
+                                    var diskSerial = GetString(disk, "SerialNumber");
+                                    var id = volumeSerial.Length > 0
+                                        ? $"volume:{volumeSerial}"
+                                        : diskSerial.Length > 0
+                                            ? $"disk:{diskSerial}:{volumeId}"
+                                            : $"letter:{volumeId}";
+
+                                    drives[id] = new DetectedDrive(
+                                        id,
+                                        driveLetter,
+                                        volumeLabel,
+                                        GetString(disk, "Model"),
+                                        diskSerial,
+                                        fileSystem,
+                                        totalBytes,
+                                        freeBytes);
                                 }
-
-                                var freeBytes = Math.Clamp(GetInt64(volume, "FreeSpace"), 0, totalBytes);
-                                var volumeSerial = GetString(volume, "VolumeSerialNumber");
-                                var id = volumeSerial.Length > 0
-                                    ? $"volume:{volumeSerial}"
-                                    : diskSerial.Length > 0
-                                        ? $"disk:{diskSerial}:{volumeId}"
-                                        : $"letter:{volumeId}";
-                                var driveLetter = volumeId.EndsWith('\\') ? volumeId : volumeId + "\\";
-
-                                drives[id] = new DetectedDrive(
-                                    id,
-                                    driveLetter,
-                                    GetString(volume, "VolumeName"),
-                                    model,
-                                    diskSerial,
-                                    GetString(volume, "FileSystem"),
-                                    totalBytes,
-                                    freeBytes);
                             }
                         }
                     }
+                }
+                catch (ManagementException exception) when (exception.ErrorCode == ManagementStatus.NotFound)
+                {
+                    continue;
                 }
             }
         }
@@ -123,7 +112,4 @@ public sealed class WindowsUsbDriveDetector : IUsbDriveDetector
         var unsigned = Convert.ToUInt64(value, CultureInfo.InvariantCulture);
         return unsigned > long.MaxValue ? long.MaxValue : (long)unsigned;
     }
-
-    private static string EscapeWql(string value) =>
-        value.Replace("\\", "\\\\").Replace("'", "\\'");
 }
