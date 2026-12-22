@@ -2,24 +2,25 @@
 
 from __future__ import annotations
 
-import argparse
 import sys
 
 
 def main(argv=None) -> int:
+    import argparse
+
     parser = argparse.ArgumentParser(
         prog="hddlist",
-        description="Inventarierea diskurilor USB (Python/Tkinter).",
+        description="Inventarierea diskurilor USB (Python + PySide6/Qt 6).",
     )
     parser.add_argument(
         "--database",
         default=None,
-        help="Cale opțională către baza de date SQLite (implicit: %%LOCALAPPDATA%%\\HddList\\hddlist.db).",
+        help="Cale opțională către baza SQLite (implicit: %%LOCALAPPDATA%%\\HddList\\hddlist.db).",
     )
     parser.add_argument(
         "--self-test",
         action="store_true",
-        help="Rulează detectarea, salvează rezultatele, deschide UI 4s și iese (cod 0).",
+        help="Rulează detectarea, afișează rezultatele, deschide UI 5s și iese.",
     )
     args = parser.parse_args(argv)
 
@@ -48,18 +49,23 @@ def main(argv=None) -> int:
                 f"last_scan={'da' if summary.last_scan else 'nu'}"
             )
 
-        from .app import HddListApp
+        from PySide6.QtWidgets import QApplication
+        from PySide6.QtCore import QTimer
+        from .app import HddListQtApp
 
-        app = HddListApp(path)
-        app.after(4000, app._on_close)
-        app.mainloop()
+        app = QApplication.instance() or QApplication(sys.argv)
+        app.setStyle("windows11")
+        window = HddListQtApp(path)
+        window.show()
+        QTimer.singleShot(5000, window.close)
+        QTimer.singleShot(5500, app.quit)
+        app.exec()
         print("SELF-TEST OK")
         return 0
 
     from .app import run_app
 
-    run_app(args.database)
-    return 0
+    return run_app(args.database)
 
 
 if __name__ == "__main__":

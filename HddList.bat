@@ -1,13 +1,12 @@
 @echo off
-rem Lansator HddList (Python/Tkinter + ttkbootstrap) - fara fereastra de consola.
+rem Lansator HddList (Python + PySide6/Qt 6) - fara fereastra de consola.
 setlocal
 set "SCRIPT=%~dp0HddList.pyw"
 
-rem verifica dependenta ttkbootstrap (o singura data afiseaza instructiuni)
-python -c "import ttkbootstrap" >nul 2>nul
+python -c "import PySide6" >nul 2>nul
 if not %errorlevel%==0 (
-    echo Dependenta lipsa: ttkbootstrap.
-    echo Instaleaza o data cu:  python -m pip install ttkbootstrap
+    echo Dependenta lipsa: PySide6.
+    echo Instaleaza o data cu:  python -m pip install PySide6
     pause
     exit /b 1
 )

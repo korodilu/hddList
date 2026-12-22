@@ -195,7 +195,7 @@ class DriveCard(QFrame):
 class HddListQtApp(QMainWindow):
     def __init__(self, database_path: Optional[str] = None):
         super().__init__()
-        self.setWindowTitle("hddList — diskuri USB (Qt)")
+        self.setWindowTitle("hddList — diskuri USB")
         self.resize(1320, 860)
         self.setMinimumSize(1180, 720)
 
