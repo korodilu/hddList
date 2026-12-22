@@ -1,6 +1,7 @@
 using HddList.Core.Models;
 using HddList.Core.Services;
 using Microsoft.Data.Sqlite;
+using Xunit;
 
 namespace HddList.Core.Tests;
 
