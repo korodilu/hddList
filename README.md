@@ -37,6 +37,11 @@ instalarea Python existentă — fără Visual Studio, fără .NET.
 - **Duplicate între discuri** (tab-ul „Duplicate" din căutare): listează
   numele de fișiere găsite pe cel puțin 2 discuri, cu ocurrențele, căile și
   dimensiunile — util ca să identifici copiile de backup.
+
+Căutarea și duplicatele rulează exclusiv pe baza de date salvată — funcționează
+și cu discurile deconectate (rezultatele reflectă ultima scanare a fiecărui disc):
+
+![Căutare în istoricul salvat](screenshot-search.png)
 - Backup automat al bazei de date înainte de orice migrare de schemă.
 
 Aplicația citește numai metadate (nume, tip, dimensiune), nu conținutul fișierelor.
