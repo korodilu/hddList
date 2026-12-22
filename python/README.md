@@ -1,9 +1,20 @@
 # HddList — versiunea Python/Tkinter
 
 Varianta Python a aplicației HddList, rulată cu instalarea Python existentă,
-fără Visual Studio, fără dependențe externe (doar stdlib + PowerShell built-in).
+fără Visual Studio. O singură dependență externă: **ttkbootstrap** (pur Python,
+peste ttk/Tkinter — nu adaugă binare native, deci nu introduce risc nou
+pentru Smart App Control).
 
-Interfața Tkinter folosește o temă light modernă (Segoe UI, accent albastru).
+Interfața folosește tema **bootstrap-light** (ttkbootstrap 2.x): butoane cu
+hover, bare de progres tematice, Treeview stilizat, ToolTip-uri, scrollbar-e
+moderne — layout identic cu versiunea C# (carduri de discuri, detalii,
+structură lazy, istoric).
+
+## Instalare dependență (o singură dată)
+
+```bat
+python -m pip install ttkbootstrap
+```
 
 ## Lansare
 
