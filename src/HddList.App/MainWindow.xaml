@@ -92,7 +92,7 @@
                                     </StackPanel>
                                     <ProgressBar Minimum="0"
                                                  Maximum="100"
-                                                 Value="{Binding UsedPercent}"
+                                                 Value="{Binding UsedPercent, Mode=OneWay}"
                                                  Height="5"
                                                  Margin="0,4" />
                                     <TextBlock Text="{Binding ScanStatus}"
@@ -150,7 +150,7 @@
                             <ProgressBar Grid.Column="1"
                                          Minimum="0"
                                          Maximum="100"
-                                         Value="{Binding UsedPercent}"
+                                         Value="{Binding UsedPercent, Mode=OneWay}"
                                          Height="8"
                                          Margin="8,0" />
                             <TextBlock Grid.Column="2" Text="{Binding UsedPercentText}" />
@@ -201,15 +201,15 @@
                               CanUserAddRows="False">
                         <DataGrid.Columns>
                             <DataGridTextColumn Header="Data"
-                                                Binding="{Binding SeenAtUtc, Converter={StaticResource DateTimeConverter}}"
+                                                Binding="{Binding SeenAtUtc, Mode=OneWay, Converter={StaticResource DateTimeConverter}}"
                                                 Width="150" />
-                            <DataGridTextColumn Header="Literă" Binding="{Binding DriveLetter}" Width="70" />
-                            <DataGridTextColumn Header="Etichetă" Binding="{Binding VolumeLabel}" Width="*" />
+                            <DataGridTextColumn Header="Literă" Binding="{Binding DriveLetter, Mode=OneWay}" Width="70" />
+                            <DataGridTextColumn Header="Etichetă" Binding="{Binding VolumeLabel, Mode=OneWay}" Width="*" />
                             <DataGridTextColumn Header="Total"
-                                                Binding="{Binding TotalBytes, Converter={StaticResource ByteSizeConverter}}"
+                                                Binding="{Binding TotalBytes, Mode=OneWay, Converter={StaticResource ByteSizeConverter}}"
                                                 Width="100" />
                             <DataGridTextColumn Header="Liber"
-                                                Binding="{Binding FreeBytes, Converter={StaticResource ByteSizeConverter}}"
+                                                Binding="{Binding FreeBytes, Mode=OneWay, Converter={StaticResource ByteSizeConverter}}"
                                                 Width="100" />
                         </DataGrid.Columns>
                     </DataGrid>
