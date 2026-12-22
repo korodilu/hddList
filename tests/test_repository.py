@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from hddlist.models import DetectedDrive, ScannedNode
-from hddlist.repository import SqliteDriveRepository
+from hddlist.repository import SCHEMA_VERSION, SqliteDriveRepository
 from hddlist.ticks import datetime_to_ticks
 
 
@@ -200,7 +200,7 @@ class RepositoryTests(unittest.TestCase):
             self.db_path,
             "SELECT total_bytes FROM drives WHERE id='volume:ABC123'",
         )[0][0]
-        self.assertEqual(version, 1)
+        self.assertEqual(version, SCHEMA_VERSION)
         self.assertEqual(total, 1_000_202_039_296)
         # backup-ul conține datele vechi
         backup_total = query(

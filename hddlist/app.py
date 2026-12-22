@@ -56,6 +56,7 @@ from PySide6.QtWidgets import (
 from hddlist import scanner as scanner_module
 from hddlist.detector import UsbDriveDetector
 from hddlist.devnotify import DeviceNotifier
+from hddlist.dialogs import DriveEditDialog, SearchDialog
 from hddlist.formatting import format_bytes, format_dt, rel_time as _rel_time
 from hddlist.models import DetectedDrive, DriveSummary, ScanCancelled
 from hddlist.repository import SqliteDriveRepository, default_database_path
@@ -128,7 +129,7 @@ class DriveCard(QFrame):
         layout.setSpacing(4)
 
         top = QHBoxLayout()
-        title = _label(f"{letter} — {summary.volume_label or 'Fără etichetă'}", 11, bold=True)
+        title = _label(f"{letter} — {summary.display_name or 'Fără etichetă'}", 11, bold=True)
         title.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         top.addWidget(title)
         badge = _label(
@@ -212,6 +213,7 @@ class HddListQtApp(QMainWindow):
         self._connected: dict[str, DetectedDrive] = {}
         self._current_drive_id: Optional[str] = None
         self._cards: dict[str, DriveCard] = {}
+        self._search_dialog: Optional[SearchDialog] = None
 
         self._build_ui()
         self._connect_bridge()
@@ -275,6 +277,16 @@ class HddListQtApp(QMainWindow):
         self.scan_button.setEnabled(False)
         side_layout.addWidget(self.scan_button)
 
+        self.search_button = QPushButton("Căutare…")
+        self.search_button.setCursor(Qt.PointingHandCursor)
+        self.search_button.setStyleSheet(
+            "QPushButton { background: white; color: #1B1B1B; border: 1px solid #D0D0D0; "
+            "border-radius: 6px; padding: 8px; font: 10pt 'Segoe UI Variable'; }"
+            "QPushButton:hover { background: #F6F8FD; border-color: #0F6CBD; }"
+        )
+        self.search_button.clicked.connect(self._open_search)
+        side_layout.addWidget(self.search_button)
+
         heading = _label("DISCURI USB CUNOSCUTE", 9, bold=True, color=MUTED)
         side_layout.addSpacing(10)
         side_layout.addWidget(heading)
@@ -304,8 +316,21 @@ class HddListQtApp(QMainWindow):
         layout.setSpacing(6)
 
         # antet
+        title_row = QHBoxLayout()
         self.detail_title = _label("Selectează un disc", 18, bold=True)
-        layout.addWidget(self.detail_title)
+        title_row.addWidget(self.detail_title, stretch=1)
+        self.edit_button = QPushButton("Editează nume / note…")
+        self.edit_button.setCursor(Qt.PointingHandCursor)
+        self.edit_button.setStyleSheet(
+            "QPushButton { background: white; border: 1px solid #D0D0D0; border-radius: 6px; "
+            "padding: 5px 12px; font: 9pt 'Segoe UI Variable'; }"
+            "QPushButton:hover { background: #F6F8FD; border-color: #0F6CBD; }"
+            "QPushButton:disabled { color: #A2A9B3; background: #F1F2F4; }"
+        )
+        self.edit_button.clicked.connect(self._open_edit_dialog)
+        self.edit_button.setEnabled(False)
+        title_row.addWidget(self.edit_button)
+        layout.addLayout(title_row)
         self.detail_subtitle = _label("", 10, color=MUTED)
         layout.addWidget(self.detail_subtitle)
         layout.addSpacing(10)
@@ -355,6 +380,11 @@ class HddListQtApp(QMainWindow):
         self.summary_used = self._summary_pair(summary_row, "Ocupat")
         summary_row.addStretch(1)
         layout.addLayout(summary_row)
+
+        self.notes_label = _label("", 9, color=MUTED)
+        self.notes_label.setWordWrap(True)
+        self.notes_label.setVisible(False)
+        layout.addWidget(self.notes_label)
 
         layout.addWidget(self._separator())
 
@@ -565,6 +595,9 @@ class HddListQtApp(QMainWindow):
         can_scan = summary is not None and summary.id in self._connected
         self.scan_button.setEnabled(can_scan)
         self.rescan_button.setEnabled(can_scan)
+        self.edit_button.setEnabled(summary is not None)
+        if self._search_dialog is not None:
+            self._search_dialog.set_current_drive(self._current_drive_id)
 
     def _render_details(self, summary: Optional[DriveSummary]) -> None:
         if summary is None:
@@ -577,10 +610,11 @@ class HddListQtApp(QMainWindow):
             self.summary_total.setText("—")
             self.summary_free.setText("—")
             self.summary_used.setText("—")
+            self.notes_label.setVisible(False)
             return
 
         letter = summary.drive_letter.rstrip("\\")
-        self.detail_title.setText(f"{letter} — {summary.volume_label or 'Fără etichetă'}")
+        self.detail_title.setText(f"{letter} — {summary.display_name or 'Fără etichetă'}")
         self.detail_subtitle.setText(summary.model or "—")
 
         free = summary.total_bytes - summary.used_bytes
@@ -611,6 +645,12 @@ class HddListQtApp(QMainWindow):
         self.summary_total.setText(format_bytes(summary.total_bytes))
         self.summary_free.setText(format_bytes(free))
         self.summary_used.setText(format_bytes(summary.used_bytes))
+
+        if summary.notes:
+            self.notes_label.setText(f"Note: {summary.notes}")
+            self.notes_label.setVisible(True)
+        else:
+            self.notes_label.setVisible(False)
 
     # ------------------------------------------------------------------
     # Arbore lazy
@@ -832,6 +872,38 @@ class HddListQtApp(QMainWindow):
         self._render_drive_cards()
         if self._current_drive_id == drive_id:
             self._on_drive_selected()
+
+    # ------------------------------------------------------------------
+    # Editare nume / note si cautare
+    # ------------------------------------------------------------------
+    def _open_edit_dialog(self) -> None:
+        summaries = {s.id: s for s in self.repository.get_drives()}
+        summary = summaries.get(self._current_drive_id)
+        if summary is None:
+            return
+        dialog = DriveEditDialog(summary, self)
+        if dialog.exec() == DriveEditDialog.Accepted:
+            custom_name, notes = dialog.values()
+            self.repository.update_drive_meta(summary.id, custom_name, notes)
+            self._render_drive_cards()
+            self._on_drive_selected()
+            self.statusBar().showMessage("Numele și notele au fost salvate.")
+
+    def _open_search(self) -> None:
+        if self._search_dialog is None:
+            self._search_dialog = SearchDialog(self.repository, self)
+            self._search_dialog.drive_activated.connect(self._on_search_drive_activated)
+        self._search_dialog.set_current_drive(self._current_drive_id)
+        self._search_dialog.show()
+        self._search_dialog.raise_()
+        self._search_dialog.activateWindow()
+
+    def _on_search_drive_activated(self, drive_id: str) -> None:
+        """Din rezultatele cautarii: selecteaza discul in fereastra principala."""
+        self._select_card(drive_id)
+        card = self._cards.get(drive_id)
+        if card is not None:
+            self.cards_scroll.ensureWidgetVisible(card)
 
     # ------------------------------------------------------------------
     def closeEvent(self, event) -> None:

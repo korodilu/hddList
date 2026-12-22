@@ -21,11 +21,12 @@ from .models import (
     DriveSummary,
     FileNode,
     ScannedNode,
+    SearchHit,
     StructurePage,
 )
 from .ticks import datetime_to_ticks, ticks_to_datetime, utcnow_ticks
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 SCAN_BATCH_SIZE = 500
 
 _SCHEMA_SQL = """
@@ -40,7 +41,9 @@ CREATE TABLE IF NOT EXISTS drives (
     used_bytes INTEGER NOT NULL,
     first_seen_ticks INTEGER NOT NULL,
     last_seen_ticks INTEGER NOT NULL,
-    last_scan_ticks INTEGER NULL
+    last_scan_ticks INTEGER NULL,
+    custom_name TEXT NOT NULL DEFAULT '',
+    notes TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS drive_history (
@@ -195,8 +198,25 @@ class SqliteDriveRepository:
             if existing and current_version < SCHEMA_VERSION:
                 self._backup_database()
             connection.executescript(_SCHEMA_SQL)
+            if current_version < 2:
+                self._migrate_to_v2(connection)
             connection.execute("PRAGMA journal_mode=WAL")
             connection.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+
+    @staticmethod
+    def _migrate_to_v2(connection: sqlite3.Connection) -> None:
+        """v1 -> v2: coloane custom_name / notes pe drives (datele utilizatorului)."""
+        columns = {
+            row[1] for row in connection.execute("PRAGMA table_info(drives)").fetchall()
+        }
+        if "custom_name" not in columns:
+            connection.execute(
+                "ALTER TABLE drives ADD COLUMN custom_name TEXT NOT NULL DEFAULT ''"
+            )
+        if "notes" not in columns:
+            connection.execute(
+                "ALTER TABLE drives ADD COLUMN notes TEXT NOT NULL DEFAULT ''"
+            )
 
     def _backup_database(self) -> None:
         """Copie de siguranta inainte de migrarea schemei."""
@@ -226,7 +246,8 @@ class SqliteDriveRepository:
         with self._connect() as connection:
             rows = connection.execute(
                 "SELECT id, model, serial_number, drive_letter, volume_label, file_system, "
-                "total_bytes, used_bytes, first_seen_ticks, last_seen_ticks, last_scan_ticks "
+                "total_bytes, used_bytes, first_seen_ticks, last_seen_ticks, last_scan_ticks, "
+                "custom_name, notes "
                 "FROM drives ORDER BY last_seen_ticks DESC, model, id"
             ).fetchall()
         return [
@@ -242,6 +263,8 @@ class SqliteDriveRepository:
                 first_seen=ticks_to_datetime(row[8]),
                 last_seen=ticks_to_datetime(row[9]),
                 last_scan=ticks_to_datetime(row[10]) if row[10] is not None else None,
+                custom_name=row[11] or "",
+                notes=row[12] or "",
             )
             for row in rows
         ]
@@ -387,6 +410,121 @@ class SqliteDriveRepository:
             except BaseException:
                 connection.rollback()
                 raise
+
+    # -- meta utilizator (nume personalizat / note) -------------------------
+
+    def update_drive_meta(self, drive_id: str, custom_name: str, notes: str) -> None:
+        """Salvează numele personalizat și notele; detectarea WMI nu le atinge."""
+        with self._connect() as connection:
+            connection.execute(
+                "UPDATE drives SET custom_name = ?, notes = ? WHERE id = ?",
+                (custom_name.strip(), notes, drive_id),
+            )
+
+    # -- căutare în structurile salvate --------------------------------------
+
+    def search_nodes(
+        self,
+        term: str,
+        drive_id: Optional[str] = None,
+        limit: int = 300,
+    ) -> list[SearchHit]:
+        """Caută după nume (LIKE, case-insensitive ASCII) în toate structurile.
+
+        Calea completă e reconstruită urcând lanțul parent_key (cu cache pe disc).
+        """
+        term = term.strip()
+        if not term:
+            return []
+        pattern = f"%{term}%"
+        sql = (
+            "SELECT drive_id, node_key, parent_key, name, is_directory, size_bytes "
+            "FROM file_nodes WHERE name LIKE ? "
+        )
+        params: list = [pattern]
+        if drive_id:
+            sql += "AND drive_id = ? "
+            params.append(drive_id)
+        sql += "ORDER BY drive_id, name LIMIT ?"
+        params.append(limit)
+        with self._connect() as connection:
+            rows = connection.execute(sql, params).fetchall()
+        return [
+            SearchHit(
+                drive_id=row[0],
+                node_key=row[1],
+                parent_key=row[2],
+                name=row[3],
+                is_directory=bool(row[4]),
+                size_bytes=row[5],
+                path=self.build_path(row[0], row[1], row[2], row[3]),
+            )
+            for row in rows
+        ]
+
+    def build_path(
+        self,
+        drive_id: str,
+        node_key: int,
+        parent_key: Optional[int],
+        name: str,
+    ) -> str:
+        """Reconstruiește calea completă urcând prin parent_key (cu cache)."""
+        cache: dict[int, tuple[Optional[int], str]] = {}
+        parts = [name]
+        current_parent = parent_key
+        with self._connect() as connection:
+            while current_parent is not None:
+                if current_parent not in cache:
+                    row = connection.execute(
+                        "SELECT parent_key, name FROM file_nodes "
+                        "WHERE drive_id = ? AND node_key = ?",
+                        (drive_id, current_parent),
+                    ).fetchone()
+                    cache[current_parent] = (row[0], row[1]) if row else (None, "")
+                parent, parent_name = cache[current_parent]
+                if parent_name:
+                    parts.append(parent_name)
+                current_parent = parent
+        parts.reverse()
+        # radaina e de forma "F:\" — nu dublăm separatorul
+        path = parts[0]
+        for part in parts[1:]:
+            path = path.rstrip("\\") + "\\" + part
+        return path
+
+    def find_duplicates(self, limit_groups: int = 100, limit_rows: int = 3000) -> list[SearchHit]:
+        """Fișiere cu același nume (case-insensitive) pe cel puțin 2 discuri.
+
+        Întoarce ocurrențele grupate în Python după nume normalizat.
+        """
+        sql = (
+            "SELECT drive_id, node_key, parent_key, name, is_directory, size_bytes "
+            "FROM file_nodes WHERE is_directory = 0 AND LOWER(name) IN ("
+            "  SELECT LOWER(name) FROM file_nodes WHERE is_directory = 0 "
+            "  GROUP BY LOWER(name) HAVING COUNT(DISTINCT drive_id) >= 2"
+            ") ORDER BY LOWER(name), drive_id, name LIMIT ?"
+        )
+        with self._connect() as connection:
+            rows = connection.execute(sql, (limit_rows,)).fetchall()
+        hits = [
+            SearchHit(
+                drive_id=row[0],
+                node_key=row[1],
+                parent_key=row[2],
+                name=row[3],
+                is_directory=False,
+                size_bytes=row[5],
+                path=self.build_path(row[0], row[1], row[2], row[3]),
+            )
+            for row in rows
+        ]
+        # păstrăm doar primele `limit_groups` grupuri (după numărul de ocurrențe)
+        groups: dict[str, list[SearchHit]] = {}
+        for hit in hits:
+            groups.setdefault(hit.name.casefold(), []).append(hit)
+        ordered = sorted(groups.values(), key=len, reverse=True)[:limit_groups]
+        return [hit for group in ordered for hit in group]
 
     def begin_structure_scan(self, drive_id: str) -> StructureScanSession:
         connection = sqlite3.connect(self._path, timeout=10.0)

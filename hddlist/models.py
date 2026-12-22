@@ -36,6 +36,26 @@ class DriveSummary:
     first_seen: datetime
     last_seen: datetime
     last_scan: Optional[datetime] = None
+    custom_name: str = ""
+    notes: str = ""
+
+    @property
+    def display_name(self) -> str:
+        """Numele afișat: cel personalizat de utilizator, altfel eticheta volumului."""
+        return self.custom_name or self.volume_label
+
+
+@dataclass(frozen=True)
+class SearchHit:
+    """Un rezultat de căutare în structurile salvate."""
+
+    drive_id: str
+    node_key: int
+    parent_key: Optional[int]
+    name: str
+    is_directory: bool
+    size_bytes: Optional[int]
+    path: str = ""
 
 
 @dataclass(frozen=True)
