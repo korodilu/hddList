@@ -1,7 +1,13 @@
 """Detectia diskurilor USB — aceeasi strategie ca versiunea C#:
 
 volum (Win32_LogicalDisk) -> partiție (Win32_LogicalDiskToPartition)
--> disc fizic (Win32_DiskDrive) -> filtrare USB (InterfaceType / PNPDeviceID).
+-> disc fizic (Win32_DiskDrive) -> filtrare USB.
+
+Filtrarea USB foloseste TREI semnale (oricare pozitiv e de ajuns):
+  1. BusType din storage stack (Get-Disk) — cel mai fiabil; prinde si
+     enclosures USB-SATA care se raporteaza ca "SCSI Disk Device";
+  2. InterfaceType == "USB" (Win32_DiskDrive);
+  3. "USB" in PNPDeviceID (ex. USBSTOR\...).
 
 Interogarea WMI/CIM ruleaza prin PowerShell (built-in Windows, zero dependente).
 Diskurile interne (C:, D:) si volumele neformatate (fara Size) sunt excluse
@@ -22,6 +28,15 @@ from .models import DetectedDrive
 _QUERY = r"""
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $out = New-Object System.Collections.Generic.List[object]
+# BusType din storage stack: 'USB' pentru discuri pe USB, 'NVMe'/'SATA' etc.
+# pentru interne. Unele enclosures USB-SATA raporteaza discul ca SCSI la WMI,
+# dar Get-Disk il clasifica corect.
+$busByNumber = @{}
+try {
+    Get-Disk -ErrorAction Stop | ForEach-Object {
+        $busByNumber[$_.Number] = [string]$_.BusType
+    }
+} catch { $busByNumber = @{} }
 Get-CimInstance -ClassName Win32_LogicalDisk | ForEach-Object {
     $v = $_
     try { $parts = @($v | Get-CimAssociatedInstance -Association Win32_LogicalDiskToPartition -ErrorAction Stop) } catch { $parts = @() }
@@ -39,6 +54,7 @@ Get-CimInstance -ClassName Win32_LogicalDisk | ForEach-Object {
                 diskSerial = [string]$d.SerialNumber
                 interfaceType = [string]$d.InterfaceType
                 pnpDeviceId = [string]$d.PNPDeviceID
+                busType = [string]$busByNumber[$d.Index]
             })
         }
     }
@@ -63,7 +79,24 @@ def _clean(value) -> str:
     return str(value).strip()
 
 
-def _is_usb(interface_type: str, pnp_device_id: str) -> bool:
+def _valid_serial(value) -> str:
+    """Serial curatat; valorile invalide (goale sau doar zerouri/separatori)
+    sunt tratate ca lipsa. Multe enclosures USB-SATA nu forward-eaza serialul
+    real al discului si raporteaza siruri de zerouri — folosite ca identitate,
+    ar grupa gresit discuri fizice diferite."""
+    text = _clean(value)
+    if not text:
+        return ""
+    core = text.replace("_", "").replace(".", "").replace("-", "").replace(" ", "")
+    if not core or set(core) <= {"0"}:
+        return ""
+    return text
+
+
+def _is_usb(interface_type: str, pnp_device_id: str, bus_type: str = "") -> bool:
+    """USB daca ORICARE semnal o confirma (BusType e cel mai fiabil)."""
+    if bus_type.strip().upper() == "USB":
+        return True
     return interface_type.upper() == "USB" or "USB" in pnp_device_id.upper()
 
 
@@ -92,11 +125,12 @@ def build_drives(items) -> list[DetectedDrive]:
 
         interface_type = _clean(item.get("interfaceType"))
         pnp_device_id = _clean(item.get("pnpDeviceId"))
-        if not _is_usb(interface_type, pnp_device_id):
+        bus_type = _clean(item.get("busType"))
+        if not _is_usb(interface_type, pnp_device_id, bus_type):
             continue
 
-        volume_serial = _clean(item.get("volumeSerial"))
-        disk_serial = _clean(item.get("diskSerial"))
+        volume_serial = _valid_serial(item.get("volumeSerial"))
+        disk_serial = _valid_serial(item.get("diskSerial"))
         free_bytes = max(0, min(_to_int(item.get("free")), total_bytes))
         drive_letter = volume_id if volume_id.endswith("\\") else volume_id + "\\"
 

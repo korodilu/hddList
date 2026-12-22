@@ -231,6 +231,7 @@ class HddListQtApp(QMainWindow):
         self._search_dialog: Optional[SearchDialog] = None
         self._detect_running = False
         self._detect_queued = False
+        self._closing = False
 
         self._settings = QSettings("HddList", "HddList")
         geometry = self._settings.value("window/geometry")
@@ -652,6 +653,12 @@ class HddListQtApp(QMainWindow):
             target=self._detect_worker, name="HddListQtDetector", daemon=True
         ).start()
 
+    def _emit(self, signal, *args) -> None:
+        """Emisie Qt din thread de lucru; ignorata dupa inchiderea ferestrei
+        (previne 'Signal source has been deleted' la teardown)."""
+        if not self._closing:
+            signal.emit(*args)
+
     def _detect_worker(self) -> None:
         try:
             drives = self.detector.detect()
@@ -660,9 +667,9 @@ class HddListQtApp(QMainWindow):
             self.repository.mark_disconnected_except([drive.id for drive in drives])
             for drive in drives:
                 self.repository.save_detection(drive)
-            self.bridge.detection_done.emit(drives)
+            self._emit(self.bridge.detection_done, drives)
         except Exception as error:  # noqa: BLE001
-            self.bridge.detection_error.emit(str(error))
+            self._emit(self.bridge.detection_error, str(error))
 
     def _finish_detection(self) -> None:
         self._detect_running = False
@@ -947,20 +954,21 @@ class HddListQtApp(QMainWindow):
                     result = scanner_module.scan(
                         connected.drive_letter,
                         session,
-                        progress=lambda p: self.bridge.scan_progress.emit(
-                            drive_id, p.directory_count, p.file_count
+                        progress=lambda p: self._emit(
+                            self.bridge.scan_progress, drive_id,
+                            p.directory_count, p.file_count
                         ),
                         should_cancel=cancel_event.is_set,
                     )
                     session.complete()
-                    self.bridge.scan_done.emit(drive_id, result)
+                    self._emit(self.bridge.scan_done, drive_id, result)
                 except BaseException:
                     session.close()
                     raise
             except ScanCancelled:
-                self.bridge.scan_cancelled.emit(drive_id)
+                self._emit(self.bridge.scan_cancelled, drive_id)
             except Exception as error:  # noqa: BLE001
-                self.bridge.scan_error.emit(drive_id, str(error))
+                self._emit(self.bridge.scan_error, drive_id, str(error))
             finally:
                 self._scan_cancel_events.pop(drive_id, None)
 
@@ -1082,6 +1090,7 @@ class HddListQtApp(QMainWindow):
 
     # ------------------------------------------------------------------
     def closeEvent(self, event) -> None:
+        self._closing = True  # threadurile nu mai emit semnale Qt
         self._settings.setValue("window/geometry", self.saveGeometry())
         for cancel in self._scan_cancel_events.values():
             cancel.set()

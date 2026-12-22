@@ -11,7 +11,10 @@ instalarea Python existentă — fără Visual Studio, fără .NET.
 - Detectare doar pentru diskuri USB cu volume montate; diskurile interne
   (C:, D:) sunt excluse, iar volumele neformatate sunt ignorate fără erori.
 - Strategia de detectare: volum → partiție → disc fizic (CIM/WMI via
-  PowerShell), cu filtrare USB pe `InterfaceType` / `PNPDeviceID`.
+  PowerShell), cu filtrare USB pe trei semnale: `BusType` din storage stack
+  (`Get-Disk` — prinde și enclosures USB-SATA care se raportează ca SCSI),
+  `InterfaceType` / `PNPDeviceID`. Serialele invalide (doar zerouri, tipice
+  la enclosures care nu forward-ează serialul real) sunt tratate ca lipsă.
 - Identificator stabil bazat pe serialul volumului, cu fallback
   (`volume:<serial>` → `disk:<serial>:<litera>` → `letter:<litera>`), astfel
   încât schimbarea literei nu pierde istoricul.

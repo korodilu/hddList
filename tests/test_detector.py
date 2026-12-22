@@ -99,6 +99,63 @@ class BuildDrivesTests(unittest.TestCase):
         self.assertEqual(build_drives(None), [])
         self.assertEqual(build_drives([]), [])
 
+    def test_usb_enclosure_reported_as_scsi_detected_via_bustype(self):
+        # Caz real: enclosure USB-SATA (bridge Realtek) al carui disc apare in
+        # WMI ca "SCSI Disk Device", cu InterfaceType=SCSI si PNPDeviceID SCSI\...
+        # Get-Disk il raporteaza insa corect cu BusType=USB.
+        item = volume(
+            "G:", "HDD 500 GB", "D4488BFC", "NTFS", 500_091_056_128, 240_521_691_136,
+            "HGST HTS 545050A7E680 SCSI Disk Device", "0000000000000000", "SCSI",
+            r"SCSI\DISK&VEN_HGST_HTS&PROD_545050A7E680",
+        )
+        item["busType"] = "USB"
+        drives = build_drives([INTERNAL_C.copy(), item])
+        self.assertEqual(len(drives), 1)
+        self.assertEqual(drives[0].drive_letter, "G:\\")
+        self.assertEqual(drives[0].id, "volume:D4488BFC")
+
+    def test_internal_nvme_with_bustype_excluded(self):
+        # BusType NVMe/SATA NU trebuie sa includa discul, chiar daca alt semnal
+        # ar fi ambiguu; semnalele vechi ramân criterii suficiente separat.
+        item = INTERNAL_C.copy()
+        item["busType"] = "NVMe"
+        self.assertEqual(build_drives([item]), [])
+        item = INTERNAL_D.copy()
+        item["busType"] = "SATA"
+        self.assertEqual(build_drives([item]), [])
+
+    def test_bustype_usb_alone_is_sufficient(self):
+        # Fara InterfaceType USB si fara USB in PNP: doar BusType decide.
+        item = INTERNAL_C.copy()
+        item["busType"] = "USB"
+        drives = build_drives([item])
+        self.assertEqual(len(drives), 1)
+
+    def test_missing_bustype_keeps_legacy_behavior(self):
+        # Payload vechi (fara cheia busType): functioneaza ca inainte.
+        item = USB_F.copy()
+        self.assertNotIn("busType", item)
+        self.assertEqual(len(build_drives([item])), 1)
+        self.assertEqual(build_drives([INTERNAL_C.copy()]), [])
+
+    def test_all_zero_disk_serial_treated_as_missing(self):
+        # Enclosures care nu forward-eaza serialul: „0000000000000000” nu doit
+        # folosi ca identitate de disc fizic (ar grupa discuri diferite).
+        item = USB_F.copy()
+        item["diskSerial"] = "0000000000000000"
+        drive = build_drives([item])[0]
+        self.assertEqual(drive.serial_number, "")
+        self.assertTrue(drive.physical_id.startswith("model:"))
+        # id-ul volumului ramane bazat pe serialul de volum (valid)
+        self.assertEqual(drive.id, "volume:16A19FDB")
+
+    def test_all_zero_volume_serial_falls_back(self):
+        item = USB_F.copy()
+        item["volumeSerial"] = "00000000"
+        item["diskSerial"] = "0000_0000_0000."
+        drive = build_drives([item])[0]
+        self.assertEqual(drive.id, "letter:F:")
+
 
 if __name__ == "__main__":
     unittest.main()
