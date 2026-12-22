@@ -29,14 +29,34 @@ instalarea Python existentă — fără Visual Studio, fără .NET.
   deconectare (`WM_DEVICECHANGE`, event-driven) și manual — fără polling.
 - **Nume personalizat și note per disc** (butonul „Editează nume / note…"):
   stocate în baza de date, afișate pe carduri și în detalii; detectarea
-  Windows nu le suprascrie.
+  Windows nu le suprascrie. Același dialog permite **ștergerea discului din
+  inventar** și **mutarea istoricului** de pe un disc vechi (ex. dinainte de
+  reformatare) pe cel curent.
+- **Inventar grupat pe disc fizic**: cardurile din sidebar sunt grupate după
+  discul fizic (model + serial), nu doar după volum — util când același HDD
+  are mai multe partiții/volume. Identitatea fizică supraviețuiește mutării
+  discului în alt rack / port USB / alt PC; doar reformatarea o schimbă.
+- **Istoricul conectărilor pe sesiuni**: o intrare nouă în istoric apare o
+  singură dată per sesiune de conectare (nu la fiecare re-detectare);
+  evenimentele USB sunt debouced (o detectare la 2,5 s după ultimul eveniment).
 - **Căutare în tot istoricul salvat** (butonul „Căutare…"): caută fișiere /
   foldere după nume în structurile tuturor discurilor (sau doar discului
   selectat), cu calea completă reconstruită — vezi imediat pe ce disc e
-  fișierul. Double-click pe un rezultat deschide discul.
+  fișierul. Double-click pe un rezultat deschide discul. Rezultatele vin în
+  pagini („Încarcă mai multe"), cu filtru pe tip (fișiere / foldere),
+  sortare pe coloane, coloana „Ultima scanare" și **export CSV**.
 - **Duplicate între discuri** (tab-ul „Duplicate" din căutare): listează
-  numele de fișiere găsite pe cel puțin 2 discuri, cu ocurrențele, căile și
-  dimensiunile — util ca să identifici copiile de backup.
+  fișierele cu **același nume ȘI aceeași dimensiune** găsite pe cel puțin
+  2 discuri, cu ocurrențele și căile — util ca să identifici copiile de
+  backup. Nu necesită discurile conectate.
+- **Backup / Despre**: creează backup-uri timestamped ale bazei, listează-le
+  și restaurează unul (cu backup de siguranță automat înainte); afișează
+  versiunea și calea bazei de date.
+- **O singură instanță** (mutex Windows numit) — previne scrierea concurentă
+  în aceeași bază; **starea ferestrei** (dimensiune/poziție) este păstrată
+  între rulări; **navigare de la tastatură** în lista de discuri
+  (Tab, ↑/↓, Enter/Spațiu); indicator permanent în status bar cu discurile
+  conectate și scanările în curs.
 
 Căutarea și duplicatele rulează exclusiv pe baza de date salvată — funcționează
 și cu discurile deconectate (rezultatele reflectă ultima scanare a fiecărui disc):
@@ -79,8 +99,9 @@ PySide6 și afișează comanda de instalare dacă lipsește.
 python -m unittest discover -s tests -v
 ```
 
-44 de teste pentru repository (inclusiv migrarea de schemă v1→v2 cu backup,
-meta utilizator, căutare și duplicate), scanner, detector și conversia
+63 de teste pentru repository (inclusiv migrarea de schemă v1→v3 cu backup,
+sesiuni de conectare, administrare discuri, backup/restaurare, meta utilizator,
+căutare paginată cu filtru pe tip și duplicate), scanner, detector și conversia
 tick-uri .NET, cu fake-uri (fără hardware real).
 
 Verificare rapidă (detectare + interfață 5 secunde):
@@ -93,8 +114,10 @@ python -m hddlist --self-test
 
 ```text
 hddlist/
-  app.py         interfața Qt (fereastră, carduri, arbore lazy, istoric)
-  dialogs.py     dialoguri: editare nume/note și căutare + duplicate
+  app.py         interfața Qt (fereastră, carduri grupate pe disc fizic,
+               arbore lazy, istoric, single-instance, starea ferestrei)
+  dialogs.py     dialoguri: editare disc (nume/note/ștergere/fuziune),
+               căutare paginată + duplicate, backup/despre
   __main__.py    entry point + --self-test
   repository.py  SQLite (schema compatibilă cu versiunea C# originală)
   detector.py    detectare USB volum → partiție → disc (CIM/PowerShell)
@@ -118,7 +141,13 @@ Baza de date este creată în:
 
 Schema pornește de la cea a versiunii C# originale (inclusiv formatul de
 timp .NET ticks), deci istoricul și structurile scanate anterior de versiunea
-C# sunt preluate automat. Versiunea curentă a schemei este **v2**: adaugă
-coloanele `custom_name` și `notes` pe tabela `drives` (migrare automată cu
-backup prealabil). Înainte de orice migrare de schemă se creează un
-backup `hddlist.backup-<timestamp>.db` în același folder.
+C# sunt preluate automat. Versiunea curentă a schemei este **v3**:
+- **v2**: coloanele `custom_name` și `notes` pe tabela `drives`;
+- **v3**: coloanele `connected` (starea conexiunii) și `physical_id`
+  (identitatea discului fizic, pentru gruparea în inventar), cu backfill
+  automat din serialul/modelul existente.
+
+Migrarea este automată la pornire, cu backup prealabil
+(`hddlist.backup-<timestamp>.db` în același folder). Backup-urile folosesc
+API-ul SQLite (consistent chiar și în modul WAL), iar restaurarea curăță
+fișierele sidecar `-wal`/`-shm`.

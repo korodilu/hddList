@@ -26,7 +26,7 @@ import threading
 from datetime import datetime, timezone
 from typing import Optional
 
-from PySide6.QtCore import QObject, Qt, QTimer, Signal
+from PySide6.QtCore import QObject, QSettings, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QBrush,
     QColor,
@@ -105,9 +105,10 @@ class Bridge(QObject):
 
 
 class DriveCard(QFrame):
-    """Card de disc in sidebar: colturi rotunjite, hover, selectie."""
+    """Card de disc in sidebar: colturi rotunjite, hover, selectie, tastatura."""
 
     clicked = Signal(str)
+    navigate = Signal(int)  # -1 = cardul anterior, +1 = urmatorul
 
     def __init__(self, summary: DriveSummary, connected: bool, parent=None):
         super().__init__(parent)
@@ -115,6 +116,7 @@ class DriveCard(QFrame):
         self._selected = False
         self.setCursor(Qt.PointingHandCursor)
         self.setObjectName("driveCard")
+        self.setFocusPolicy(Qt.StrongFocus)
 
         letter = summary.drive_letter.rstrip("\\")
         free = summary.total_bytes - summary.used_bytes
@@ -130,6 +132,7 @@ class DriveCard(QFrame):
 
         top = QHBoxLayout()
         title = _label(f"{letter} — {summary.display_name or 'Fără etichetă'}", 11, bold=True)
+        title.setWordWrap(True)  # numele lungi nu largesc cardul peste sidebar
         title.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         top.addWidget(title)
         badge = _label(
@@ -176,8 +179,31 @@ class DriveCard(QFrame):
 
     def mousePressEvent(self, event) -> None:
         if event.button() == Qt.LeftButton:
+            self.setFocus()
             self.clicked.emit(self.drive_id)
         super().mousePressEvent(event)
+
+    def keyPressEvent(self, event) -> None:
+        key = event.key()
+        if key in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Space):
+            self.clicked.emit(self.drive_id)
+        elif key in (Qt.Key_Up, Qt.Key_Down):
+            self.navigate.emit(-1 if key == Qt.Key_Up else 1)
+        else:
+            super().keyPressEvent(event)
+
+    def focusInEvent(self, event) -> None:
+        if not self._selected:
+            self.setStyleSheet(
+                f"QFrame#driveCard {{ background: {CARD_BG}; "
+                f"border: 1px solid {ACCENT}; border-radius: 10px; }}"
+            )
+        super().focusInEvent(event)
+
+    def focusOutEvent(self, event) -> None:
+        if not self._selected:
+            self._apply_style()
+        super().focusOutEvent(event)
 
     def enterEvent(self, event) -> None:
         if not self._selected:
@@ -197,7 +223,21 @@ class HddListQtApp(QMainWindow):
     def __init__(self, database_path: Optional[str] = None):
         super().__init__()
         self.setWindowTitle("hddList — diskuri USB")
-        self.resize(1320, 860)
+
+        self._connected: dict[str, DetectedDrive] = {}
+        self._current_drive_id: Optional[str] = None
+        self._cards: dict[str, DriveCard] = {}
+        self._card_order: list[str] = []
+        self._search_dialog: Optional[SearchDialog] = None
+        self._detect_running = False
+        self._detect_queued = False
+
+        self._settings = QSettings("HddList", "HddList")
+        geometry = self._settings.value("window/geometry")
+        if geometry is not None:
+            self.restoreGeometry(geometry)
+        else:
+            self.resize(1320, 860)
         self.setMinimumSize(1180, 720)
 
         self._db_path = database_path or default_database_path()
@@ -210,10 +250,6 @@ class HddListQtApp(QMainWindow):
         self._scan_queue: "queue.Queue[Optional[str]]" = queue.Queue()
         self._scan_cancel_events: dict[str, threading.Event] = {}
         self._pending_scan_ids: set[str] = set()
-        self._connected: dict[str, DetectedDrive] = {}
-        self._current_drive_id: Optional[str] = None
-        self._cards: dict[str, DriveCard] = {}
-        self._search_dialog: Optional[SearchDialog] = None
 
         self._build_ui()
         self._connect_bridge()
@@ -226,6 +262,11 @@ class HddListQtApp(QMainWindow):
         self._device_timer = QTimer(self)
         self._device_timer.timeout.connect(self._drain_device_events)
         self._device_timer.start(250)
+
+        self._debounce_timer = QTimer(self)
+        self._debounce_timer.setSingleShot(True)
+        self._debounce_timer.setInterval(2500)
+        self._debounce_timer.timeout.connect(self.refresh_drives)
 
         QTimer.singleShot(100, self.refresh_drives)
 
@@ -245,6 +286,24 @@ class HddListQtApp(QMainWindow):
 
         self.statusBar().setStyleSheet(f"background: {CARD_BG}; color: {MUTED};")
         self.statusBar().showMessage("Se pornește detectarea…")
+        self._status_indicator = _label("", 9, color=MUTED)
+        self.statusBar().addPermanentWidget(self._status_indicator)
+
+    def _update_status_indicator(self) -> None:
+        """Indicator permanent: discuri conectate + scanari in curs."""
+        connected = len(self._connected)
+        scanning = len(self._scan_cancel_events) + len(self._pending_scan_ids)
+        parts = [
+            f"{connected} discuri conectate" if connected else "niciun disc conectat"
+        ]
+        if scanning:
+            parts.append(f"se scanează {scanning}…")
+        color = GREEN if connected else MUTED
+        self._status_indicator.setText("   ·   ".join(parts))
+        self._status_indicator.setStyleSheet(
+            f"color: {color}; background: transparent; border: none; "
+            f"font: bold 9pt '{FONT_FAMILY}';"
+        )
 
     def _build_sidebar(self, root: QHBoxLayout) -> None:
         sidebar = QFrame()
@@ -286,6 +345,16 @@ class HddListQtApp(QMainWindow):
         )
         self.search_button.clicked.connect(self._open_search)
         side_layout.addWidget(self.search_button)
+
+        self.backup_button = QPushButton("Backup / Despre…")
+        self.backup_button.setCursor(Qt.PointingHandCursor)
+        self.backup_button.setStyleSheet(
+            "QPushButton { background: white; color: #1B1B1B; border: 1px solid #D0D0D0; "
+            "border-radius: 6px; padding: 8px; font: 10pt 'Segoe UI Variable'; }"
+            "QPushButton:hover { background: #F6F8FD; border-color: #0F6CBD; }"
+        )
+        self.backup_button.clicked.connect(self._open_backup_dialog)
+        side_layout.addWidget(self.backup_button)
 
         heading = _label("DISCURI USB CUNOSCUTE", 9, bold=True, color=MUTED)
         side_layout.addSpacing(10)
@@ -340,8 +409,10 @@ class HddListQtApp(QMainWindow):
         grid.setHorizontalSpacing(28)
         grid.setVerticalSpacing(6)
         labels = (
-            "Literă", "Etichetă", "Fișier sistem", "Serial disk",
-            "Prima detectare", "Ultima detectare", "Ultima scanare",
+            "Literă", "Etichetă",
+            "Fișier sistem", "Serial disk",
+            "Disc fizic", "Prima detectare",
+            "Ultima detectare", "Ultima scanare",
         )
         self.detail_values: list[QLabel] = []
         for index, text in enumerate(labels):
@@ -500,6 +571,7 @@ class HddListQtApp(QMainWindow):
             if widget is not None:
                 widget.deleteLater()
         self._cards.clear()
+        self._card_order: list[str] = []
 
         summaries = self.repository.get_drives()
         if not summaries:
@@ -510,16 +582,52 @@ class HddListQtApp(QMainWindow):
             self.cards_layout.insertWidget(0, empty)
             return
 
+        # grupare pe disc fizic (inventar de harduri, nu doar volume)
+        groups: dict[str, list[DriveSummary]] = {}
         for summary in summaries:
-            card = DriveCard(summary, summary.id in self._connected)
-            card.clicked.connect(self._select_card)
-            self.cards_layout.insertWidget(self.cards_layout.count() - 1, card)
-            self._cards[summary.id] = card
+            groups.setdefault(summary.physical_id or summary.id, []).append(summary)
+
+        position = 0
+        for group in groups.values():
+            label_text = group[0].physical_label
+            if len(group) > 1:
+                label_text += f" — {len(group)} volume"
+            header = _label(label_text.upper(), 8, bold=True, color=MUTED)
+            header.setWordWrap(True)  # nu forta latimea containerului peste viewport
+            self.cards_layout.insertWidget(position, header)
+            position += 1
+            for summary in group:
+                card = DriveCard(summary, summary.id in self._connected)
+                card.clicked.connect(self._select_card)
+                card.navigate.connect(self._navigate_card)
+                self.cards_layout.insertWidget(position, card)
+                position += 1
+                self._cards[summary.id] = card
+                self._card_order.append(summary.id)
+            self.cards_layout.insertSpacing(position, 8)
+            position += 1
 
         if self._current_drive_id in self._cards:
             self._select_card(self._current_drive_id, refresh=False)
         elif summaries:
             self._select_card(summaries[0].id)
+
+    def _navigate_card(self, direction: int) -> None:
+        """Navigare cu sagetile intre carduri (focus + selectie)."""
+        if not self._card_order:
+            return
+        current = self._current_drive_id
+        try:
+            index = self._card_order.index(current)
+        except ValueError:
+            index = 0
+        index = (index + direction) % len(self._card_order)
+        drive_id = self._card_order[index]
+        self._select_card(drive_id)
+        card = self._cards.get(drive_id)
+        if card is not None:
+            card.setFocus()
+            self.cards_scroll.ensureWidgetVisible(card)
 
     def _select_card(self, drive_id: str, refresh: bool = True) -> None:
         if drive_id not in self._cards:
@@ -534,6 +642,10 @@ class HddListQtApp(QMainWindow):
     # Detectare
     # ------------------------------------------------------------------
     def refresh_drives(self) -> None:
+        if self._detect_running:
+            self._detect_queued = True  # rulează o detectare; reprogramăm după
+            return
+        self._detect_running = True
         self.statusBar().showMessage("Se detectează discurile USB…")
         self.detect_button.setEnabled(False)
         threading.Thread(
@@ -543,18 +655,28 @@ class HddListQtApp(QMainWindow):
     def _detect_worker(self) -> None:
         try:
             drives = self.detector.detect()
+            # inainte de save: marcheaza deconectarile, ca save_detection
+            # sa distinga reconectarea (sesiune noua) de re-detectare
+            self.repository.mark_disconnected_except([drive.id for drive in drives])
             for drive in drives:
                 self.repository.save_detection(drive)
             self.bridge.detection_done.emit(drives)
         except Exception as error:  # noqa: BLE001
             self.bridge.detection_error.emit(str(error))
 
-    def _on_detection_error(self, message: str) -> None:
+    def _finish_detection(self) -> None:
+        self._detect_running = False
         self.detect_button.setEnabled(True)
+        if self._detect_queued:
+            self._detect_queued = False
+            QTimer.singleShot(0, self.refresh_drives)
+
+    def _on_detection_error(self, message: str) -> None:
+        self._finish_detection()
         self.statusBar().showMessage(f"Eroare la detectare: {message}")
 
     def _apply_detection(self, drives: list) -> None:
-        self.detect_button.setEnabled(True)
+        self._finish_detection()
         self._connected = {drive.id: drive for drive in drives}
         for drive_id in list(self._scan_cancel_events):
             if drive_id not in self._connected:
@@ -571,15 +693,18 @@ class HddListQtApp(QMainWindow):
         self.statusBar().showMessage(
             f"{len(drives)} discuri USB conectate. Datele au fost actualizate."
         )
+        self._update_status_indicator()
 
     def _drain_device_events(self) -> None:
         try:
             while True:
                 self.notifier.events.get_nowait()
+                # debounce: reporneste cronometrul; detectarea ruleaza o singura
+                # data, la 2.5 s dupa ULTIMUL eveniment (furtuni USB = o detectare)
+                self._debounce_timer.start()
                 self.statusBar().showMessage(
                     "Schimbare de discuri detectată — se reîmprospătează…"
                 )
-                self.refresh_drives()
         except queue.Empty:
             pass
 
@@ -631,6 +756,7 @@ class HddListQtApp(QMainWindow):
             summary.volume_label or "—",
             summary.file_system or "—",
             summary.serial_number or "—",
+            summary.physical_label,
             format_dt(summary.first_seen),
             f"{format_dt(summary.last_seen)} ({_rel_time(summary.last_seen)})",
             (
@@ -798,6 +924,7 @@ class HddListQtApp(QMainWindow):
             ("Scanare programată" if auto else "Scanare pornită")
             + f" pentru {drive_id}. Structura veche rămâne până la finalizare."
         )
+        self._update_status_indicator()
 
     def _scan_worker(self) -> None:
         lower_thread_priority()
@@ -845,15 +972,38 @@ class HddListQtApp(QMainWindow):
         )
 
     def _on_scan_done(self, drive_id: str, result) -> None:
-        extra = (
-            f" ({result.error_count} elemente inaccesibile sărite)"
-            if result.error_count
-            else ""
-        )
         self._after_scan(drive_id)
-        self.statusBar().showMessage(
-            f"Scanare finalizată pentru {drive_id}.{extra} Datele au fost actualizate."
+        if result.error_count:
+            self.statusBar().showMessage(
+                f"Scanare finalizată pentru {drive_id}: "
+                f"{result.error_count} elemente inaccesibile sărite."
+            )
+            self._show_scan_errors(drive_id, result)
+        else:
+            self.statusBar().showMessage(
+                f"Scanare finalizată pentru {drive_id}. Datele au fost actualizate."
+            )
+
+    def _show_scan_errors(self, drive_id: str, result) -> None:
+        """Dialog nemodal cu elementele inaccesibile sarite la scanare."""
+        from PySide6.QtWidgets import QMessageBox
+
+        box = QMessageBox(self)
+        box.setAttribute(Qt.WA_DeleteOnClose)
+        box.setWindowTitle("Elemente sărite la scanare")
+        box.setIcon(QMessageBox.Warning)
+        shown = result.errors[:15]
+        details = "\n".join(shown)
+        if result.error_count > len(shown):
+            details += f"\n… și încă {result.error_count - len(shown)}."
+        box.setText(
+            f"Scanarea pentru {drive_id} s-a încheiat, dar "
+            f"{result.error_count} elemente au fost inaccesibile și sărite.\n"
+            "Structura salvată este completă pentru restul elementelor."
         )
+        box.setDetailedText(details)
+        box.setStandardButtons(QMessageBox.Ok)
+        box.show()
 
     def _on_scan_cancelled(self, drive_id: str) -> None:
         self._after_scan(drive_id)
@@ -872,6 +1022,7 @@ class HddListQtApp(QMainWindow):
         self._render_drive_cards()
         if self._current_drive_id == drive_id:
             self._on_drive_selected()
+        self._update_status_indicator()
 
     # ------------------------------------------------------------------
     # Editare nume / note si cautare
@@ -881,13 +1032,37 @@ class HddListQtApp(QMainWindow):
         summary = summaries.get(self._current_drive_id)
         if summary is None:
             return
-        dialog = DriveEditDialog(summary, self)
-        if dialog.exec() == DriveEditDialog.Accepted:
-            custom_name, notes = dialog.values()
-            self.repository.update_drive_meta(summary.id, custom_name, notes)
-            self._render_drive_cards()
-            self._on_drive_selected()
-            self.statusBar().showMessage("Numele și notele au fost salvate.")
+        dialog = DriveEditDialog(summary, self.repository, self)
+        dialog.exec()
+        if not dialog.changed:
+            return
+        if dialog.action == "deleted":
+            if self._current_drive_id == summary.id:
+                self._current_drive_id = None
+            message = f"Discul „{summary.display_name}” a fost șters din inventar."
+        elif dialog.action == "merged":
+            message = f"Istoricul a fost mutat: {dialog.merge_moved} intrări."
+        else:
+            message = "Numele și notele au fost salvate."
+        self._render_drive_cards()
+        self._on_drive_selected()
+        self.statusBar().showMessage(message)
+
+    def _open_backup_dialog(self) -> None:
+        from hddlist.dialogs import BackupDialog
+
+        dialog = BackupDialog(self.repository, self._db_path, self)
+        dialog.restored.connect(self._on_backup_restored)
+        dialog.exec()
+
+    def _on_backup_restored(self) -> None:
+        self._connected = {}
+        self._current_drive_id = None
+        self._render_drive_cards()
+        self._on_drive_selected()
+        self.statusBar().showMessage(
+            "Backup restaurat. Apasă „Detectează” pentru starea curentă a discurilor."
+        )
 
     def _open_search(self) -> None:
         if self._search_dialog is None:
@@ -907,6 +1082,7 @@ class HddListQtApp(QMainWindow):
 
     # ------------------------------------------------------------------
     def closeEvent(self, event) -> None:
+        self._settings.setValue("window/geometry", self.saveGeometry())
         for cancel in self._scan_cancel_events.values():
             cancel.set()
         self.notifier.stop()
@@ -914,10 +1090,48 @@ class HddListQtApp(QMainWindow):
         super().closeEvent(event)
 
 
+def _acquire_single_instance_mutex():
+    """Mutex Windows numit: o singura instanta a aplicatiei la un moment dat.
+
+    Intoarce (achiziționat, handle). Pe non-Windows intoarce (True, None).
+    Nu e o masura de securitate, doar previne doua procese scriind in
+    aceeasi baza SQLite.
+    """
+    if os.name != "nt":
+        return True, None
+    import ctypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateMutexW.restype = ctypes.c_void_p
+    handle = kernel32.CreateMutexW(None, False, "Local\\HddListSingleInstance")
+    if not handle:
+        return True, None  # nu putem crea mutex-ul; pornim oricum
+    if ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS
+        kernel32.CloseHandle(ctypes.c_void_p(handle))
+        return False, None
+    return True, handle
+
+
 def run_app(database_path: Optional[str] = None) -> int:
+    acquired, mutex = _acquire_single_instance_mutex()
     app = QApplication.instance() or QApplication(sys.argv)
+    if not acquired:
+        from PySide6.QtWidgets import QMessageBox
+
+        QMessageBox.information(
+            None,
+            "hddList",
+            "hddList rulează deja.\nComutați la fereastra existentă din bara de activități.",
+        )
+        return 0
     app.setStyle("windows11")
     app.setFont(QFont(FONT_FAMILY, 10))
     window = HddListQtApp(database_path)
     window.show()
-    return app.exec()
+    try:
+        return app.exec()
+    finally:
+        if mutex:
+            import ctypes
+
+            ctypes.WinDLL("kernel32").CloseHandle(ctypes.c_void_p(mutex))

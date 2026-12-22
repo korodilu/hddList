@@ -53,10 +53,10 @@ class MetaAndMigrationTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def test_schema_version_is_two(self):
-        self.assertEqual(SCHEMA_VERSION, 2)
+    def test_schema_version_is_three(self):
+        self.assertEqual(SCHEMA_VERSION, 3)
         version = query(self.db_path, "PRAGMA user_version")[0][0]
-        self.assertEqual(version, 2)
+        self.assertEqual(version, 3)
 
     def test_update_drive_meta_persists(self):
         self.repository.save_detection(make_drive())
@@ -91,8 +91,8 @@ class MetaAndMigrationTests(unittest.TestCase):
         # eliminăm coloanele noi ca să simulăm schema veche
         connection = sqlite3.connect(self.db_path)
         try:
-            connection.execute("ALTER TABLE drives DROP COLUMN custom_name")
-            connection.execute("ALTER TABLE drives DROP COLUMN notes")
+            for column in ("custom_name", "notes", "connected", "physical_id"):
+                connection.execute(f"ALTER TABLE drives DROP COLUMN {column}")
             connection.commit()
         finally:
             connection.close()
@@ -105,9 +105,14 @@ class MetaAndMigrationTests(unittest.TestCase):
         columns = {row[1] for row in query(self.db_path, "PRAGMA table_info(drives)")}
         self.assertIn("custom_name", columns)
         self.assertIn("notes", columns)
+        self.assertIn("connected", columns)
+        self.assertIn("physical_id", columns)
         # datele vechi supraviețuiesc
         self.assertEqual(len(repository2.get_drives()), 1)
-        self.assertEqual(query(self.db_path, "PRAGMA user_version")[0][0], 2)
+        self.assertEqual(query(self.db_path, "PRAGMA user_version")[0][0], 3)
+        # backfill physical_id din serialul de disc
+        physical_id = query(self.db_path, "SELECT physical_id FROM drives")[0][0]
+        self.assertEqual(physical_id, "disk:0000020170808")
 
     def test_migration_is_idempotent(self):
         self.repository.initialize()
@@ -185,19 +190,58 @@ class SearchTests(unittest.TestCase):
         self.assertEqual(self.repository.search_nodes(""), [])
         self.assertEqual(self.repository.search_nodes("   "), [])
 
+    def test_search_type_filter_files_only(self):
+        hits = self.repository.search_nodes("raport", is_directory=False)
+        self.assertEqual(len(hits), 2)
+        self.assertTrue(all(not hit.is_directory for hit in hits))
+        # „Docs”/„Backup” sunt foldere: filtrul de foldere le gaseste, cel de fisiere nu
+        folders = self.repository.search_nodes("Docs", is_directory=True)
+        self.assertEqual([hit.name for hit in folders], ["Docs"])
+        self.assertEqual(self.repository.search_nodes("Docs", is_directory=False), [])
+
+    def test_count_nodes_matches_search_total(self):
+        self.assertEqual(self.repository.count_nodes("raport"), 2)
+        self.assertEqual(self.repository.count_nodes("raport", is_directory=False), 2)
+        self.assertEqual(self.repository.count_nodes("raport", is_directory=True), 0)
+        self.assertEqual(self.repository.count_nodes("poza", drive_id="volume:AAA"), 1)
+
+    def test_search_pagination_offset(self):
+        first = self.repository.search_nodes("poza", limit=1, offset=0)
+        second = self.repository.search_nodes("poza", limit=1, offset=1)
+        self.assertEqual(len(first), 1)
+        self.assertEqual(len(second), 1)
+        self.assertNotEqual(first[0].node_key, second[0].node_key)
+        # offset dincolo de total intoarce lista goala
+        self.assertEqual(self.repository.search_nodes("poza", limit=10, offset=99), [])
+
     def test_search_no_match(self):
         self.assertEqual(self.repository.search_nodes("inexistent"), [])
 
     def test_find_duplicates_groups_across_drives(self):
         hits = self.repository.find_duplicates()
         names = {hit.name for hit in hits}
-        # raport.pdf e pe ambele discuri; note.txt doar pe unul -> exclus
+        # raport.pdf: acelasi nume SI dimensiune (1234) pe ambele discuri -> duplicat
         self.assertIn("raport.pdf", names)
-        self.assertIn("poza.jpg", names)
+        # poza.jpg: acelasi nume dar dimensiuni diferite (999 vs 888) -> NU e duplicat
+        self.assertNotIn("poza.jpg", names)
+        # note.txt doar pe un disc -> exclus
         self.assertNotIn("note.txt", names)
         raport = [hit for hit in hits if hit.name == "raport.pdf"]
         self.assertEqual(len(raport), 2)
         self.assertEqual({hit.drive_id for hit in raport}, {"volume:AAA", "volume:BBB"})
+
+    def test_find_duplicates_requires_same_size(self):
+        # adaug pe discul B un fisier cu acelasi nume si dimensiune ca pe A
+        session = self.repository.begin_structure_scan("volume:BBB")
+        session.add_node(ScannedNode(0, None, "E:\\", True, None))
+        session.add_node(ScannedNode(1, 0, "Backup", True, None))
+        session.add_node(ScannedNode(2, 1, "poza.jpg", False, 999))  # la fel ca pe A
+        session.complete(datetime(2026, 1, 2, tzinfo=timezone.utc))
+        session.close()
+        hits = self.repository.find_duplicates()
+        poza = [hit for hit in hits if hit.name == "poza.jpg"]
+        self.assertEqual(len(poza), 2)
+        self.assertEqual({hit.size_bytes for hit in poza}, {999})
 
     def test_find_duplicates_empty_when_no_cross_drive_matches(self):
         repository = SqliteDriveRepository(os.path.join(self.tmp.name, "solo.db"))

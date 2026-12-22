@@ -19,6 +19,7 @@ class DetectedDrive:
     file_system: str
     total_bytes: int
     used_bytes: int
+    physical_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -38,11 +39,21 @@ class DriveSummary:
     last_scan: Optional[datetime] = None
     custom_name: str = ""
     notes: str = ""
+    physical_id: str = ""
+    connected: bool = False
 
     @property
     def display_name(self) -> str:
         """Numele afișat: cel personalizat de utilizator, altfel eticheta volumului."""
         return self.custom_name or self.volume_label
+
+    @property
+    def physical_label(self) -> str:
+        """Eticheta discului fizic (model + serial scurt), pentru grupare."""
+        serial = self.serial_number.strip().rstrip(".")
+        short = serial[-12:] if len(serial) > 12 else serial
+        base = self.model or "Disc necunoscut"
+        return f"{base} (SN …{short})" if short else base
 
 
 @dataclass(frozen=True)

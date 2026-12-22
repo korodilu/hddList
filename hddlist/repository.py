@@ -26,7 +26,8 @@ from .models import (
 )
 from .ticks import datetime_to_ticks, ticks_to_datetime, utcnow_ticks
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
+SESSION_GAP_TICKS = 30 * 60 * 10_000_000  # 30 minute, in tick-uri .NET
 SCAN_BATCH_SIZE = 500
 
 _SCHEMA_SQL = """
@@ -43,7 +44,9 @@ CREATE TABLE IF NOT EXISTS drives (
     last_seen_ticks INTEGER NOT NULL,
     last_scan_ticks INTEGER NULL,
     custom_name TEXT NOT NULL DEFAULT '',
-    notes TEXT NOT NULL DEFAULT ''
+    notes TEXT NOT NULL DEFAULT '',
+    connected INTEGER NOT NULL DEFAULT 0,
+    physical_id TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS drive_history (
@@ -200,6 +203,9 @@ class SqliteDriveRepository:
             connection.executescript(_SCHEMA_SQL)
             if current_version < 2:
                 self._migrate_to_v2(connection)
+            if current_version < 3:
+                self._migrate_to_v3(connection)
+            connection.commit()  # migrarile pot deschide tranzactii (UPDATE backfill)
             connection.execute("PRAGMA journal_mode=WAL")
             connection.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
 
@@ -218,12 +224,48 @@ class SqliteDriveRepository:
                 "ALTER TABLE drives ADD COLUMN notes TEXT NOT NULL DEFAULT ''"
             )
 
-    def _backup_database(self) -> None:
-        """Copie de siguranta inainte de migrarea schemei."""
-        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    @staticmethod
+    def _migrate_to_v3(connection: sqlite3.Connection) -> None:
+        """v2 -> v3: connected (stare conexiune) + physical_id (disc fizic)."""
+        columns = {
+            row[1] for row in connection.execute("PRAGMA table_info(drives)").fetchall()
+        }
+        if "connected" not in columns:
+            connection.execute(
+                "ALTER TABLE drives ADD COLUMN connected INTEGER NOT NULL DEFAULT 0"
+            )
+        if "physical_id" not in columns:
+            connection.execute(
+                "ALTER TABLE drives ADD COLUMN physical_id TEXT NOT NULL DEFAULT ''"
+            )
+        # backfill: identitatea fizica din serialul de disc / model
+        connection.execute(
+            "UPDATE drives SET physical_id = "
+            " CASE WHEN serial_number <> '' THEN 'disk:' || serial_number "
+            "      WHEN model <> '' THEN 'model:' || model "
+            "      ELSE 'letter:' || drive_letter END "
+            " WHERE physical_id = ''"
+        )
+
+    def _backup_database(self) -> str:
+        """Copie de siguranta consistenta (API SQLite, include datele din WAL).
+
+        Intoarce calea backup-ului (sau "" daca nu exista DB).
+        """
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
         backup_path = re.sub(r"\.db$", "", self._path) + f".backup-{stamp}.db"
         if os.path.exists(self._path):
-            shutil.copy2(self._path, backup_path)
+            source = sqlite3.connect(self._path, timeout=10.0)
+            try:
+                destination = sqlite3.connect(backup_path)
+                try:
+                    source.backup(destination)
+                finally:
+                    destination.close()
+            finally:
+                source.close()
+            return backup_path
+        return ""
 
     @contextmanager
     def _connect(self):
@@ -247,7 +289,7 @@ class SqliteDriveRepository:
             rows = connection.execute(
                 "SELECT id, model, serial_number, drive_letter, volume_label, file_system, "
                 "total_bytes, used_bytes, first_seen_ticks, last_seen_ticks, last_scan_ticks, "
-                "custom_name, notes "
+                "custom_name, notes, physical_id, connected "
                 "FROM drives ORDER BY last_seen_ticks DESC, model, id"
             ).fetchall()
         return [
@@ -265,6 +307,8 @@ class SqliteDriveRepository:
                 last_scan=ticks_to_datetime(row[10]) if row[10] is not None else None,
                 custom_name=row[11] or "",
                 notes=row[12] or "",
+                physical_id=row[13] or "",
+                connected=bool(row[14]),
             )
             for row in rows
         ]
@@ -361,16 +405,23 @@ class SqliteDriveRepository:
     # -- scriere -----------------------------------------------------------
 
     def save_detection(self, drive: DetectedDrive, seen_at: Optional[datetime] = None) -> None:
-        """Insereaza/actualizeaza diskul si adauga o intrare in istoric."""
+        """Insereaza/actualizeaza discul; istoricul primeste o intrare doar
+        la inceput de sesiune de conectare (vezi SESSION_GAP_TICKS)."""
         seen_ticks = datetime_to_ticks(seen_at or datetime.now(timezone.utc))
         with self._connect() as connection:
             connection.execute("BEGIN")
             try:
+                row = connection.execute(
+                    "SELECT connected FROM drives WHERE id = ?", (drive.id,)
+                ).fetchone()
+                was_connected = bool(row[0]) if row else False
+
                 connection.execute(
                     "INSERT INTO drives ("
                     " id, model, serial_number, drive_letter, volume_label, file_system, "
-                    " total_bytes, used_bytes, first_seen_ticks, last_seen_ticks) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                    " total_bytes, used_bytes, first_seen_ticks, last_seen_ticks, "
+                    " physical_id, connected) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1) "
                     "ON CONFLICT(id) DO UPDATE SET "
                     " model = excluded.model,"
                     " serial_number = excluded.serial_number,"
@@ -379,7 +430,9 @@ class SqliteDriveRepository:
                     " file_system = excluded.file_system,"
                     " total_bytes = excluded.total_bytes,"
                     " used_bytes = excluded.used_bytes,"
-                    " last_seen_ticks = excluded.last_seen_ticks",
+                    " last_seen_ticks = excluded.last_seen_ticks,"
+                    " physical_id = excluded.physical_id,"
+                    " connected = 1",
                     (
                         drive.id,
                         drive.model,
@@ -391,25 +444,55 @@ class SqliteDriveRepository:
                         drive.used_bytes,
                         seen_ticks,
                         seen_ticks,
+                        drive.physical_id,
                     ),
                 )
-                connection.execute(
-                    "INSERT INTO drive_history ("
-                    " drive_id, seen_at_ticks, drive_letter, volume_label, "
-                    " total_bytes, used_bytes) VALUES (?, ?, ?, ?, ?, ?)",
-                    (
-                        drive.id,
-                        seen_ticks,
-                        drive.drive_letter,
-                        drive.volume_label,
-                        drive.total_bytes,
-                        drive.used_bytes,
-                    ),
+
+                last = connection.execute(
+                    "SELECT seen_at_ticks, drive_letter FROM drive_history "
+                    "WHERE drive_id = ? ORDER BY seen_at_ticks DESC, id DESC LIMIT 1",
+                    (drive.id,),
+                ).fetchone()
+                new_session = (
+                    last is None
+                    or not was_connected
+                    or seen_ticks - last[0] > SESSION_GAP_TICKS
+                    or last[1] != drive.drive_letter
                 )
+                if new_session:
+                    connection.execute(
+                        "INSERT INTO drive_history ("
+                        " drive_id, seen_at_ticks, drive_letter, volume_label, "
+                        " total_bytes, used_bytes) VALUES (?, ?, ?, ?, ?, ?)",
+                        (
+                            drive.id,
+                            seen_ticks,
+                            drive.drive_letter,
+                            drive.volume_label,
+                            drive.total_bytes,
+                            drive.used_bytes,
+                        ),
+                    )
                 connection.commit()
             except BaseException:
                 connection.rollback()
                 raise
+
+    def mark_disconnected_except(self, detected_ids: list[str]) -> None:
+        """Marcheaza ca deconectate toate discurile care nu sunt in detectia curenta.
+
+        Se apeleaza INAINTE de save_detection, ca save_detection sa poata
+        distinge o reconectare (sesiune noua) de o simpla re-detectare.
+        """
+        with self._connect() as connection:
+            if detected_ids:
+                placeholders = ",".join("?" for _ in detected_ids)
+                connection.execute(
+                    f"UPDATE drives SET connected = 0 WHERE id NOT IN ({placeholders})",
+                    detected_ids,
+                )
+            else:
+                connection.execute("UPDATE drives SET connected = 0")
 
     # -- meta utilizator (nume personalizat / note) -------------------------
 
@@ -428,10 +511,13 @@ class SqliteDriveRepository:
         term: str,
         drive_id: Optional[str] = None,
         limit: int = 300,
+        offset: int = 0,
+        is_directory: Optional[bool] = None,
     ) -> list[SearchHit]:
         """Caută după nume (LIKE, case-insensitive ASCII) în toate structurile.
 
         Calea completă e reconstruită urcând lanțul parent_key (cu cache pe disc).
+        `is_directory` filtrează pe tip: True = doar foldere, False = doar fișiere.
         """
         term = term.strip()
         if not term:
@@ -445,10 +531,14 @@ class SqliteDriveRepository:
         if drive_id:
             sql += "AND drive_id = ? "
             params.append(drive_id)
-        sql += "ORDER BY drive_id, name LIMIT ?"
-        params.append(limit)
+        if is_directory is not None:
+            sql += "AND is_directory = ? "
+            params.append(1 if is_directory else 0)
+        sql += "ORDER BY drive_id, name LIMIT ? OFFSET ?"
+        params.extend([limit, offset])
         with self._connect() as connection:
             rows = connection.execute(sql, params).fetchall()
+        letters = self._current_letters()
         return [
             SearchHit(
                 drive_id=row[0],
@@ -457,10 +547,50 @@ class SqliteDriveRepository:
                 name=row[3],
                 is_directory=bool(row[4]),
                 size_bytes=row[5],
-                path=self.build_path(row[0], row[1], row[2], row[3]),
+                path=self._with_current_letter(
+                    letters, row[0], self.build_path(row[0], row[1], row[2], row[3])
+                ),
             )
             for row in rows
         ]
+
+    def count_nodes(
+        self,
+        term: str,
+        drive_id: Optional[str] = None,
+        is_directory: Optional[bool] = None,
+    ) -> int:
+        """Numarul total de potriviri (pentru incarca mai multe)."""
+        term = term.strip()
+        if not term:
+            return 0
+        sql = "SELECT COUNT(*) FROM file_nodes WHERE name LIKE ? "
+        params: list = [f"%{term}%"]
+        if drive_id:
+            sql += "AND drive_id = ? "
+            params.append(drive_id)
+        if is_directory is not None:
+            sql += "AND is_directory = ? "
+            params.append(1 if is_directory else 0)
+        with self._connect() as connection:
+            return connection.execute(sql, params).fetchone()[0]
+
+    def _current_letters(self) -> dict[str, str]:
+        with self._connect() as connection:
+            rows = connection.execute("SELECT id, drive_letter FROM drives").fetchall()
+        return {row[0]: row[1].rstrip(chr(92)) for row in rows}
+
+    @staticmethod
+    def _with_current_letter(letters: dict[str, str], drive_id: str, path: str) -> str:
+        """Inlocuieste litera radacinii din cale cu litera curenta a discului."""
+        letter = letters.get(drive_id)
+        sep = chr(92)
+        if not letter or not path:
+            return path
+        root_end = path.find(sep)
+        if root_end <= 0:
+            return path
+        return letter + path[root_end:]
 
     def build_path(
         self,
@@ -494,19 +624,23 @@ class SqliteDriveRepository:
         return path
 
     def find_duplicates(self, limit_groups: int = 100, limit_rows: int = 3000) -> list[SearchHit]:
-        """Fișiere cu același nume (case-insensitive) pe cel puțin 2 discuri.
+        """Fișiere cu același nume ȘI dimensiune pe cel puțin 2 discuri.
 
         Întoarce ocurrențele grupate în Python după nume normalizat.
         """
         sql = (
             "SELECT drive_id, node_key, parent_key, name, is_directory, size_bytes "
-            "FROM file_nodes WHERE is_directory = 0 AND LOWER(name) IN ("
-            "  SELECT LOWER(name) FROM file_nodes WHERE is_directory = 0 "
-            "  GROUP BY LOWER(name) HAVING COUNT(DISTINCT drive_id) >= 2"
+            "FROM file_nodes WHERE is_directory = 0 AND "
+            " (LOWER(name), COALESCE(size_bytes, -1)) IN ("
+            "  SELECT LOWER(name), COALESCE(size_bytes, -1) FROM file_nodes "
+            "  WHERE is_directory = 0 "
+            "  GROUP BY LOWER(name), COALESCE(size_bytes, -1) "
+            "  HAVING COUNT(DISTINCT drive_id) >= 2"
             ") ORDER BY LOWER(name), drive_id, name LIMIT ?"
         )
         with self._connect() as connection:
             rows = connection.execute(sql, (limit_rows,)).fetchall()
+        letters = self._current_letters()
         hits = [
             SearchHit(
                 drive_id=row[0],
@@ -515,16 +649,89 @@ class SqliteDriveRepository:
                 name=row[3],
                 is_directory=False,
                 size_bytes=row[5],
-                path=self.build_path(row[0], row[1], row[2], row[3]),
+                path=self._with_current_letter(
+                    letters, row[0], self.build_path(row[0], row[1], row[2], row[3])
+                ),
             )
             for row in rows
         ]
-        # păstrăm doar primele `limit_groups` grupuri (după numărul de ocurrențe)
-        groups: dict[str, list[SearchHit]] = {}
+        # grupam dupa (nume, dimensiune); pastram primele `limit_groups` grupuri
+        groups: dict[tuple[str, Optional[int]], list[SearchHit]] = {}
         for hit in hits:
-            groups.setdefault(hit.name.casefold(), []).append(hit)
+            groups.setdefault((hit.name.casefold(), hit.size_bytes), []).append(hit)
         ordered = sorted(groups.values(), key=len, reverse=True)[:limit_groups]
         return [hit for group in ordered for hit in group]
+
+    # -- administrare discuri -------------------------------------------------
+
+    def delete_drive(self, drive_id: str) -> None:
+        """Sterge discul din inventar; istoricul si nodurile se sterg in cascada."""
+        with self._connect() as connection:
+            connection.execute("DELETE FROM drives WHERE id = ?", (drive_id,))
+
+    def merge_history(self, source_id: str, target_id: str) -> int:
+        """Continua istoricul discului sursa pe discul tinta (ex. dupa reformatare).
+
+        Muta intrarile de istoric, pastreaza cel mai vechi first_seen si sterge
+        discul sursa (structura lui de fisiere nu se muta — discul a fost formatat).
+        Intoarce numarul de intrari mutate.
+        """
+        if source_id == target_id:
+            raise ValueError("Sursa si tinta trebuie sa fie discuri diferite.")
+        with self._connect() as connection:
+            connection.execute("BEGIN")
+            try:
+                moved = connection.execute(
+                    "UPDATE drive_history SET drive_id = ? WHERE drive_id = ?",
+                    (target_id, source_id),
+                ).rowcount
+                connection.execute(
+                    "UPDATE drives SET first_seen_ticks = MIN(first_seen_ticks, "
+                    " (SELECT COALESCE(MIN(first_seen_ticks), first_seen_ticks) "
+                    "  FROM drives WHERE id = ?)) WHERE id = ?",
+                    (source_id, target_id),
+                )
+                connection.execute("DELETE FROM drives WHERE id = ?", (source_id,))
+                connection.commit()
+                return moved
+            except BaseException:
+                connection.rollback()
+                raise
+
+    # -- backup / restaurare ---------------------------------------------------
+
+    def create_backup(self) -> str:
+        """Creeaza un backup timestamped si intoarce calea lui."""
+        return self._backup_database()
+
+    def list_backups(self) -> list[str]:
+        """Lista backup-urilor existente, cele mai noi primele."""
+        import glob
+
+        pattern = re.sub(r"\.db$", "", self._path) + ".backup-*.db"
+        return sorted(glob.glob(pattern), reverse=True)
+
+    def restore_backup(self, backup_path: str) -> None:
+        """Restaureaza un backup peste baza curenta (cu backup de siguranta).
+
+        Apelantul trebuie sa se asigure ca nu ruleaza nicio scanare.
+        """
+        if not os.path.exists(backup_path):
+            raise FileNotFoundError(backup_path)
+        self._backup_database()  # siguranta: backup al bazei curente inainte
+        # bazele WAL au fisiere sidecar: le neutralizam inainte de copiere
+        connection = sqlite3.connect(self._path, timeout=10.0)
+        try:
+            connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        except sqlite3.Error:
+            pass
+        finally:
+            connection.close()
+        shutil.copy2(backup_path, self._path)
+        for suffix in ("-wal", "-shm"):
+            sidecar = self._path + suffix
+            if os.path.exists(sidecar):
+                os.remove(sidecar)
 
     def begin_structure_scan(self, drive_id: str) -> StructureScanSession:
         connection = sqlite3.connect(self._path, timeout=10.0)

@@ -107,15 +107,23 @@ def build_drives(items) -> list[DetectedDrive]:
         else:
             drive_id = f"letter:{volume_id}"
 
+        model = _clean(item.get("model"))
+        if disk_serial:
+            physical_id = f"disk:{disk_serial}"
+        elif model:
+            physical_id = f"model:{model}"
+        else:
+            physical_id = f"letter:{volume_id}"
         drives[drive_id] = DetectedDrive(
             id=drive_id,
             drive_letter=drive_letter,
             volume_label=_clean(item.get("label")),
-            model=_clean(item.get("model")),
+            model=model,
             serial_number=disk_serial,
             file_system=_clean(item.get("fileSystem")),
             total_bytes=total_bytes,
             used_bytes=total_bytes - free_bytes,
+            physical_id=physical_id,
         )
 
     return [drives[key] for key in sorted(drives, key=lambda k: drives[k].drive_letter)]

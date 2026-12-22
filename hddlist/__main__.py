@@ -32,6 +32,7 @@ def main(argv=None) -> int:
         repository = SqliteDriveRepository(path)
         repository.initialize()
         drives = UsbDriveDetector().detect()
+        repository.mark_disconnected_except([drive.id for drive in drives])
         for drive in drives:
             repository.save_detection(drive)
         print(f"SELF-TEST db={path}")
