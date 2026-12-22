@@ -54,6 +54,61 @@ FONT_SMALL = (FONT, 9)
 FONT_TITLE = (FONT, 18, "bold")
 FONT_SECTION = (FONT, 11, "bold")
 
+# sabloane 16x16 pentru chevron-urile arborelui (X = pixel colorat)
+_CHEVRON_RIGHT = (
+    "................",
+    "................",
+    "................",
+    "................",
+    ".....XX.........",
+    ".....XXX........",
+    "......XXX.......",
+    ".......XXX......",
+    ".......XXX......",
+    "......XXX.......",
+    ".....XXX........",
+    ".....XX.........",
+    "................",
+    "................",
+    "................",
+    "................",
+)
+_CHEVRON_DOWN = (
+    "................",
+    "................",
+    "................",
+    "................",
+    "................",
+    "................",
+    "..XX......XX....",
+    "..XXX....XXX....",
+    "...XXX..XXX.....",
+    "....XXXXXX......",
+    ".....XXXX.......",
+    "......XX........",
+    "................",
+    "................",
+    "................",
+    "................",
+)
+
+
+def _pattern_image(pattern: tuple[str, ...], color: str) -> tk.PhotoImage:
+    """Construiește un PhotoImage transparent dintr-un sablon de caractere."""
+    size = len(pattern)
+    image = tk.PhotoImage(width=size, height=size)
+    for y, row in enumerate(pattern):
+        x = 0
+        while x < size:
+            if row[x] == "X":
+                start = x
+                while x < size and row[x] == "X":
+                    x += 1
+                image.put(color, (start, y, x, y + 1))
+            else:
+                x += 1
+    return image
+
 
 def format_bytes(value: Optional[int]) -> str:
     if value is None:
@@ -94,10 +149,10 @@ class HddListApp(ttb.Window):
         super().__init__(
             title="hddList — diskuri USB",
             themename=THEME,
-            minsize=(1000, 640),
+            minsize=(1120, 700),
             high_dpi=True,
         )
-        self.geometry("1240x780")
+        self.geometry("1320x800")
 
         # Window expune deja instanta Style a aplicatiei prin proprietatea .style
         colors = self.style.colors
@@ -111,17 +166,8 @@ class HddListApp(ttb.Window):
         self.C_GREEN = colors.success
         self.configure(bg=self.C_BG)
 
-        # stiluri proprii pentru barele de progres
-        self.style.configure(
-            "Cardbar.Horizontal.TProgressbar",
-            thickness=6, borderwidth=0,
-            background=colors.success, troughcolor=colors.light,
-        )
-        self.style.configure(
-            "Occupancy.Horizontal.TProgressbar",
-            thickness=14, borderwidth=0,
-            background=colors.success, troughcolor=colors.light,
-        )
+        # barele de progres folosesc bootstyle-urile temei (fill-ul e o
+        # imagine recolorata in ttkbootstrap 2.x, nu optiunea background)
         self.style.configure(
             "Treeview", rowheight=30, font=FONT_UI, borderwidth=0
         )
@@ -132,6 +178,22 @@ class HddListApp(ttb.Window):
         )
         self.style.configure(
             "Treeview.Heading", font=(FONT, 9, "bold"), padding=(8, 6)
+        )
+
+        # indicator nativ inlocuit cu chevron-uri imagine pe rand (Tk 8.6 nu
+        # permite stari open/closed pe elemente imagine)
+        self._img_chevron_right = _pattern_image(_CHEVRON_RIGHT, self.C_MUTED)
+        self._img_chevron_down = _pattern_image(_CHEVRON_DOWN, self.C_MUTED)
+        self._img_spacer = tk.PhotoImage(width=16, height=16)
+        self.style.layout(
+            "Treeview.Item",
+            [("Treeitem.padding", {
+                "sticky": "nswe",
+                "children": [
+                    ("Treeitem.image", {"side": "left", "sticky": ""}),
+                    ("Treeitem.text", {"sticky": "nswe"}),
+                ],
+            })],
         )
 
         self._db_path = database_path or default_database_path()
@@ -178,25 +240,23 @@ class HddListApp(ttb.Window):
     # --- bara stângă ------------------------------------------------------
 
     def _build_sidebar(self, parent) -> None:
-        sidebar = tk.Frame(parent, bg=self.C_BG, width=340)
+        sidebar = tk.Frame(parent, bg=self.C_BG, width=320)
         sidebar.grid(row=0, column=0, sticky="nsw", padx=(0, 16))
         sidebar.grid_propagate(False)
         sidebar.rowconfigure(2, weight=1)
 
         buttons = tk.Frame(sidebar, bg=self.C_BG)
         buttons.grid(row=0, column=0, sticky="ew")
-        buttons.columnconfigure(0, weight=1)
-        buttons.columnconfigure(1, weight=1)
         self.detect_button = ttb.Button(
             buttons, text="Detectează", bootstyle="primary",
             command=self.refresh_drives,
         )
-        self.detect_button.grid(row=0, column=0, sticky="ew", padx=(0, 6))
+        self.detect_button.pack(fill="x")
         self.scan_button = ttb.Button(
             buttons, text="Actualizează structura", bootstyle="secondary-outline",
             command=self.scan_selected,
         )
-        self.scan_button.grid(row=0, column=1, sticky="ew")
+        self.scan_button.pack(fill="x", pady=(6, 0))
         self.scan_button.state(["disabled"])
         ttb.ToolTip(
             self.detect_button,
@@ -289,7 +349,7 @@ class HddListApp(ttb.Window):
             "Prima detectare", "Ultima detectare", "Ultima scanare",
         )
         for index, label in enumerate(labels):
-            row, column = divmod(index, 4)
+            row, column = divmod(index, 2)
             cell = tk.Frame(details, bg=self.C_CARD)
             cell.grid(row=row, column=column, sticky="w", padx=(0, 28), pady=3)
             tk.Label(
@@ -311,7 +371,7 @@ class HddListApp(ttb.Window):
             bg=self.C_CARD, fg=self.C_TEXT,
         ).grid(row=0, column=0, sticky="w")
         self.occupancy_bar = ttb.Progressbar(
-            bar_row, style="Occupancy.Horizontal.TProgressbar",
+            bar_row, bootstyle="success",
             maximum=100, value=0, mode="determinate",
         )
         self.occupancy_bar.grid(row=0, column=1, sticky="ew", padx=(12, 12))
@@ -367,9 +427,9 @@ class HddListApp(ttb.Window):
             tree_frame, columns=("tip", "dimensiune"), show="tree headings",
             selectmode="browse",
         )
-        self.structure_view.heading("#0", text="Nume")
-        self.structure_view.heading("tip", text="Tip")
-        self.structure_view.heading("dimensiune", text="Dimensiune")
+        self.structure_view.heading("#0", text="Nume", anchor="w")
+        self.structure_view.heading("tip", text="Tip", anchor="w")
+        self.structure_view.heading("dimensiune", text="Dimensiune", anchor="e")
         self.structure_view.column("#0", width=460, anchor="w")
         self.structure_view.column("tip", width=120, anchor="w", stretch=False)
         self.structure_view.column("dimensiune", width=140, anchor="e", stretch=False)
@@ -383,6 +443,12 @@ class HddListApp(ttb.Window):
         scroll.pack(side="right", fill="y")
         self.structure_view.bind(
             "<<TreeviewOpen>>", lambda _e: self._on_structure_open()
+        )
+        self.structure_view.bind(
+            "<<TreeviewClose>>", lambda _e: self._on_structure_close()
+        )
+        self.structure_view.bind(
+            "<Button-1>", self._on_structure_click
         )
 
         # rand 6 — separator
@@ -514,7 +580,7 @@ class HddListApp(ttb.Window):
         free_label.pack(fill="x", padx=14, pady=(2, 0))
 
         bar = ttb.Progressbar(
-            card, style="Cardbar.Horizontal.TProgressbar",
+            card, bootstyle="success-thin",
             maximum=100, value=percent_used, mode="determinate",
         )
         bar.pack(fill="x", padx=14, pady=(6, 12))
@@ -672,6 +738,7 @@ class HddListApp(ttb.Window):
         root_id = view.insert(
             "", "end", text=root_node.name,
             values=("Volum", format_bytes(summary.total_bytes)),
+            image=self._img_chevron_right,
             open=False,
         )
         self._load_structure_page(summary.id, root_id, 0, 0)
@@ -689,28 +756,80 @@ class HddListApp(ttb.Window):
                     "Folder" if node.is_directory else "Fișier",
                     "" if node.is_directory else format_bytes(node.size_bytes),
                 ),
+                image=(
+                    self._img_chevron_right
+                    if node.has_children
+                    else self._img_spacer
+                ),
                 open=False,
             )
             self._node_keys[iid] = node.node_key
             if node.has_children:
                 # marcator: copiii se încarcă la deschidere
-                self.structure_view.insert(iid, "end", text="…")
+                self.structure_view.insert(
+                    iid, "end", text="…", image=self._img_spacer
+                )
         if page.has_more:
             more_iid = self.structure_view.insert(
                 parent_iid, "end",
                 text=f"· · · încarcă următoarele {PAGE_SIZE} elemente · · ·",
                 values=("", ""),
                 tags=("more",),
+                image=self._img_spacer,
             )
             self._more_offsets[more_iid] = (
                 drive_id, parent_iid, parent_key, offset + PAGE_SIZE
             )
+
+    def _set_chevron(self, item: str, is_open: bool) -> None:
+        """Comută chevron-ul unui rand de tip director."""
+        if not item or not self.structure_view.exists(item):
+            return
+        tags = self.structure_view.item(item, "tags") or []
+        if "more" in tags:
+            return
+        children = self.structure_view.get_children(item)
+        if not children:
+            return  # fisier: fara chevron
+        self.structure_view.item(
+            item,
+            image=self._img_chevron_down if is_open else self._img_chevron_right,
+        )
+
+    def _on_structure_close(self, event=None) -> None:
+        self._set_chevron(self.structure_view.focus(), is_open=False)
+
+    def _on_structure_click(self, event) -> Optional[str]:
+        """Click pe zona chevron-ului comută expandarea (ca în explorerele moderne)."""
+        view = self.structure_view
+        item = view.identify_row(event.y)
+        if not item:
+            return None
+        bbox = view.bbox(item, "#0")
+        if not bbox:
+            return None
+        # zona din stanga textului = chevron-ul
+        if event.x > bbox[0] + 26:
+            return None
+        if not view.get_children(item):
+            return None  # fisier
+        is_open = bool(view.item(item, "open"))
+        view.focus(item)
+        view.selection_set(item)
+        view.item(item, open=not is_open)
+        # toggle-ul programatic nu genereaza singur evenimentele virtuale;
+        # le emitem explicit ca sa ruleze incarcarea lazy si comutarea chevron-ului
+        view.event_generate(
+            "<<TreeviewClose>>" if is_open else "<<TreeviewOpen>>"
+        )
+        return "break"
 
     def _on_structure_open(self, event=None) -> None:
         view = self.structure_view
         item = view.focus()
         if not item:
             return
+        self._set_chevron(item, is_open=True)
         tags = view.item(item, "tags") or []
         if "more" in tags:
             data = self._more_offsets.pop(item, None)
