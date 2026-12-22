@@ -110,38 +110,7 @@ def _pattern_image(pattern: tuple[str, ...], color: str) -> tk.PhotoImage:
     return image
 
 
-def format_bytes(value: Optional[int]) -> str:
-    if value is None:
-        return "—"
-    size = float(value)
-    for unit in ("B", "KB", "MB", "GB", "TB", "PB"):
-        if size < 1024 or unit == "PB":
-            if unit == "B":
-                return f"{int(size)} {unit}"
-            return f"{size:.2f} {unit}"
-        size /= 1024
-    return f"{size:.2f} PB"
-
-
-def format_dt(value: Optional[datetime]) -> str:
-    if value is None:
-        return "—"
-    local = value.astimezone()
-    return local.strftime("%d.%m.%Y %H:%M")
-
-
-def _rel_time(value: Optional[datetime]) -> str:
-    if value is None:
-        return "—"
-    delta = datetime.now(timezone.utc) - value
-    seconds = max(0, int(delta.total_seconds()))
-    if seconds < 60:
-        return "chiar acum"
-    if seconds < 3600:
-        return f"{seconds // 60} min în urmă"
-    if seconds < 86400:
-        return f"{seconds // 3600} h în urmă"
-    return f"{seconds // 86400} zile în urmă"
+from .formatting import format_bytes, format_dt, rel_time as _rel_time
 
 
 class HddListApp(ttb.Window):
@@ -149,10 +118,10 @@ class HddListApp(ttb.Window):
         super().__init__(
             title="hddList — diskuri USB",
             themename=THEME,
-            minsize=(1120, 700),
+            minsize=(1180, 720),
             high_dpi=True,
         )
-        self.geometry("1320x800")
+        self.geometry("1320x860")
 
         # Window expune deja instanta Style a aplicatiei prin proprietatea .style
         colors = self.style.colors
@@ -164,6 +133,11 @@ class HddListApp(ttb.Window):
         self.C_MUTED = colors.secondary
         self.C_ACCENT = colors.primary
         self.C_GREEN = colors.success
+        # tonuri proprii pentru sidebar si carduri (contrast mai bun ca tema)
+        self.C_SIDEBAR = "#E9EBEE"
+        self.C_CARD_BORDER = "#D8DBE0"
+        self.C_CARD_SELECTED_BG = "#F2F6FF"
+        self.C_CARD_HOVER_BORDER = "#B9C6E8"
         self.configure(bg=self.C_BG)
 
         # barele de progres folosesc bootstyle-urile temei (fill-ul e o
@@ -240,13 +214,13 @@ class HddListApp(ttb.Window):
     # --- bara stângă ------------------------------------------------------
 
     def _build_sidebar(self, parent) -> None:
-        sidebar = tk.Frame(parent, bg=self.C_BG, width=320)
+        sidebar = tk.Frame(parent, bg=self.C_SIDEBAR, width=300)
         sidebar.grid(row=0, column=0, sticky="nsw", padx=(0, 16))
         sidebar.grid_propagate(False)
         sidebar.rowconfigure(2, weight=1)
 
-        buttons = tk.Frame(sidebar, bg=self.C_BG)
-        buttons.grid(row=0, column=0, sticky="ew")
+        buttons = tk.Frame(sidebar, bg=self.C_SIDEBAR)
+        buttons.grid(row=0, column=0, sticky="ew", padx=14, pady=(14, 0))
         self.detect_button = ttb.Button(
             buttons, text="Detectează", bootstyle="primary",
             command=self.refresh_drives,
@@ -268,22 +242,22 @@ class HddListApp(ttb.Window):
         )
 
         tk.Label(
-            sidebar, text="Discuri USB cunoscute", font=FONT_SECTION,
-            bg=self.C_BG, fg=self.C_TEXT,
-        ).grid(row=1, column=0, sticky="w", pady=(16, 8))
+            sidebar, text="DISCURI USB CUNOSCUTE", font=(FONT, 9, "bold"),
+            bg=self.C_SIDEBAR, fg=self.C_MUTED,
+        ).grid(row=1, column=0, sticky="w", padx=16, pady=(18, 10))
 
         # zonă de carduri, derulabilă (canvas propriu, probat)
-        canvas_frame = tk.Frame(sidebar, bg=self.C_BG)
+        canvas_frame = tk.Frame(sidebar, bg=self.C_SIDEBAR)
         canvas_frame.grid(row=2, column=0, sticky="nsew")
         self.cards_canvas = tk.Canvas(
-            canvas_frame, bg=self.C_BG, highlightthickness=0, bd=0
+            canvas_frame, bg=self.C_SIDEBAR, highlightthickness=0, bd=0
         )
         self.cards_scroll = ttb.Scrollbar(
             canvas_frame, orient="vertical", command=self.cards_canvas.yview,
             bootstyle="light-round",
         )
         self.cards_canvas.configure(yscrollcommand=self.cards_scroll.set)
-        self.cards_inner = tk.Frame(self.cards_canvas, bg=self.C_BG)
+        self.cards_inner = tk.Frame(self.cards_canvas, bg=self.C_SIDEBAR, padx=14)
         self.cards_window = self.cards_canvas.create_window(
             (0, 0), window=self.cards_inner, anchor="nw"
         )
@@ -325,7 +299,8 @@ class HddListApp(ttb.Window):
                         highlightbackground=self.C_BORDER)
         pane.grid(row=0, column=1, sticky="nsew")
         pane.columnconfigure(0, weight=1)
-        pane.rowconfigure(5, weight=1)  # sectiunea structura se extinde
+        pane.rowconfigure(5, weight=3)  # structura primeste mai mult spatiu
+        pane.rowconfigure(7, weight=2)  # istoricul se extinde si el
 
         # rand 0 — antet disc
         header = tk.Frame(pane, bg=self.C_CARD)
@@ -425,14 +400,14 @@ class HddListApp(ttb.Window):
         tree_frame.grid(row=2, column=0, sticky="nsew")
         self.structure_view = ttb.Treeview(
             tree_frame, columns=("tip", "dimensiune"), show="tree headings",
-            selectmode="browse",
+            selectmode="browse", height=7,
         )
         self.structure_view.heading("#0", text="Nume", anchor="w")
         self.structure_view.heading("tip", text="Tip", anchor="w")
         self.structure_view.heading("dimensiune", text="Dimensiune", anchor="e")
-        self.structure_view.column("#0", width=460, anchor="w")
-        self.structure_view.column("tip", width=120, anchor="w", stretch=False)
-        self.structure_view.column("dimensiune", width=140, anchor="e", stretch=False)
+        self.structure_view.column("#0", width=460, anchor="w", stretch=True)
+        self.structure_view.column("tip", width=120, anchor="w", stretch=True)
+        self.structure_view.column("dimensiune", width=140, anchor="e", stretch=True)
         self.structure_view.tag_configure("more", foreground=self.C_ACCENT)
         self.structure_view.pack(side="left", fill="both", expand=True)
         scroll = ttb.Scrollbar(
@@ -456,10 +431,11 @@ class HddListApp(ttb.Window):
             row=6, column=0, sticky="ew", padx=24
         )
 
-        # rand 7 — sectiunea Istoric
+        # rand 7 — sectiunea Istoric (se extinde, cu scrollbar)
         history = tk.Frame(pane, bg=self.C_CARD)
-        history.grid(row=7, column=0, sticky="ew", padx=24, pady=(4, 16))
+        history.grid(row=7, column=0, sticky="nsew", padx=24, pady=(4, 16))
         history.columnconfigure(0, weight=1)
+        history.rowconfigure(1, weight=1)
         header_h = tk.Frame(history, bg=self.C_CARD)
         header_h.grid(row=0, column=0, sticky="ew", pady=(0, 6))
         tk.Label(
@@ -473,10 +449,10 @@ class HddListApp(ttb.Window):
 
         history_frame = tk.Frame(history, bg=self.C_BORDER, highlightthickness=1,
                                  highlightbackground=self.C_BORDER)
-        history_frame.grid(row=1, column=0, sticky="ew")
+        history_frame.grid(row=1, column=0, sticky="nsew")
         self.history_view = ttb.Treeview(
             history_frame, columns=("data", "litera", "eticheta", "total", "liber"),
-            show="headings", height=6,
+            show="headings", height=5,
         )
         for column, text, width, anchor in (
             ("data", "Data", 150, "w"),
@@ -485,9 +461,15 @@ class HddListApp(ttb.Window):
             ("total", "Total", 120, "e"),
             ("liber", "Liber", 120, "e"),
         ):
-            self.history_view.heading(column, text=text)
-            self.history_view.column(column, width=width, anchor=anchor)
+            self.history_view.heading(column, text=text, anchor=anchor)
+            self.history_view.column(column, width=width, anchor=anchor, stretch=True)
         self.history_view.pack(side="left", fill="both", expand=True)
+        history_scroll = ttb.Scrollbar(
+            history_frame, orient="vertical", command=self.history_view.yview,
+            bootstyle="light-round",
+        )
+        self.history_view.configure(yscrollcommand=history_scroll.set)
+        history_scroll.pack(side="right", fill="y")
 
     def _summary_value(self, parent, label) -> tk.Label:
         cell = tk.Frame(parent, bg=self.C_CARD)
@@ -523,7 +505,7 @@ class HddListApp(ttb.Window):
             tk.Label(
                 self.cards_inner,
                 text="Niciun disc cunoscut încă.\nApasă „Detectează” cu un disc USB conectat.",
-                font=FONT_UI, bg=self.C_BG, fg=self.C_MUTED, justify="left",
+                font=FONT_UI, bg=self.C_SIDEBAR, fg=self.C_MUTED, justify="left",
             ).pack(anchor="w", pady=8)
             return
 
@@ -534,6 +516,40 @@ class HddListApp(ttb.Window):
             self._select_card(self._current_drive_id, refresh=False)
         elif summaries:
             self._select_card(summaries[0].id)
+
+    def _bind_card_tree(self, widget, drive_id: str) -> None:
+        """Leagă click + hover de card și de toți descendenții lui."""
+        widget.bind("<Button-1>", lambda _e, i=drive_id: self._select_card(i))
+        widget.bind(
+            "<Enter>",
+            lambda _e, i=drive_id: self._hover_card(i, True),
+        )
+        widget.bind(
+            "<Leave>",
+            lambda _e, i=drive_id: self._hover_card(i, False),
+        )
+        for child in widget.winfo_children():
+            self._bind_card_tree(child, drive_id)
+
+    def _hover_card(self, drive_id: str, entered: bool) -> None:
+        card = self._cards.get(drive_id)
+        if card is None or drive_id == self._current_drive_id:
+            return
+        if not entered:
+            # Leave pe un copil nu inseamna ca pointerul a parasit cardul:
+            # verificam daca inca e deasupra cardului sau a unui descendent.
+            x, y = card.winfo_pointerxy()
+            inside = card.winfo_containing(x, y)
+            widget = inside
+            while widget is not None:
+                if widget == card:
+                    return
+                widget = widget.master
+        card.configure(
+            highlightbackground=(
+                self.C_CARD_HOVER_BORDER if entered else self.C_CARD_BORDER
+            )
+        )
 
     def _make_drive_card(self, parent, summary: DriveSummary) -> None:
         connected = summary.id in self._connected
@@ -547,13 +563,13 @@ class HddListApp(ttb.Window):
 
         card = tk.Frame(
             parent, bg=self.C_CARD, highlightthickness=1,
-            highlightbackground=self.C_BORDER,
+            highlightbackground=self.C_CARD_BORDER,
         )
         card.pack(fill="x", pady=(0, 10))
         self._cards[summary.id] = card
 
         top = tk.Frame(card, bg=self.C_CARD)
-        top.pack(fill="x", padx=14, pady=(10, 0))
+        top.pack(fill="x", padx=14, pady=(12, 0))
         tk.Label(
             top, text=f"{letter} — {summary.volume_label or 'Fără etichetă'}",
             font=(FONT, 11, "bold"), bg=self.C_CARD, fg=self.C_TEXT,
@@ -568,25 +584,24 @@ class HddListApp(ttb.Window):
         badge.pack(side="right")
 
         tk.Label(
-            card, text=summary.model or "—", font=FONT_UI,
+            card, text=summary.model or "—", font=FONT_SMALL,
             bg=self.C_CARD, fg=self.C_MUTED, anchor="w",
-        ).pack(fill="x", padx=14)
+        ).pack(fill="x", padx=14, pady=(2, 0))
 
         free_label = tk.Label(
             card,
             text=f"Liber: {format_bytes(free)} din {format_bytes(summary.total_bytes)}",
             font=FONT_SMALL, bg=self.C_CARD, fg=self.C_MUTED, anchor="w",
         )
-        free_label.pack(fill="x", padx=14, pady=(2, 0))
+        free_label.pack(fill="x", padx=14, pady=(6, 0))
 
         bar = ttb.Progressbar(
             card, bootstyle="success-thin",
             maximum=100, value=percent_used, mode="determinate",
         )
-        bar.pack(fill="x", padx=14, pady=(6, 12))
+        bar.pack(fill="x", padx=14, pady=(8, 12))
 
-        for widget in (card, top, badge, free_label):
-            widget.bind("<Button-1>", lambda _e, i=summary.id: self._select_card(i))
+        self._bind_card_tree(card, summary.id)
 
     def _select_card(self, drive_id: str, refresh: bool = True) -> None:
         if drive_id not in self._cards:
@@ -595,14 +610,30 @@ class HddListApp(ttb.Window):
         for card_id, card in self._cards.items():
             if card_id == drive_id:
                 card.configure(
-                    highlightthickness=2, highlightbackground=self.C_ACCENT
+                    highlightthickness=1,
+                    highlightbackground=self.C_ACCENT,
+                    bg=self.C_CARD_SELECTED_BG,
                 )
+                self._recolor_card_children(card, self.C_CARD_SELECTED_BG)
             else:
                 card.configure(
-                    highlightthickness=1, highlightbackground=self.C_BORDER
+                    highlightthickness=1,
+                    highlightbackground=self.C_CARD_BORDER,
+                    bg=self.C_CARD,
                 )
+                self._recolor_card_children(card, self.C_CARD)
         if refresh:
             self._on_drive_selected()
+
+    def _recolor_card_children(self, widget, bg: str) -> None:
+        """Actualizează fundalul etichetelor din card la selecție."""
+        for child in widget.winfo_children():
+            if isinstance(child, tk.Label) or isinstance(child, tk.Frame):
+                try:
+                    child.configure(bg=bg)
+                except tk.TclError:
+                    pass
+            self._recolor_card_children(child, bg)
 
     # ------------------------------------------------------------------
     # Detectare
